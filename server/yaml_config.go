@@ -27,6 +27,14 @@ const (
 	CSVFile      = TemplatesDir + "/86_rule_set_collect.csv"
 )
 
+// 规则集 AUTO 段格式常量（写入与解析共用，避免字面量漂移）
+const (
+	manualEndMarker         = "[MANUAL_END] Private"
+	autoSectionHeaderPrefix = "# === [AUTO: "
+	autoSectionHeaderSuffix = "] ==="
+	autoSectionFooter       = "# =====================" // 段尾行 TrimSpace 后的完整形式（21 个 '='）
+)
+
 // HandleTriggerUpdate 触发 Go 版本的节点和规则更新，并发送邮件通知 (HTTP Handler)
 func HandleTriggerUpdate(c *gin.Context) {
 	go triggerUpdateTask()
@@ -175,16 +183,16 @@ func processRules(logger *log.Logger) error {
 		return fmt.Errorf("Rule collection CSV not found: %s", CSVFile)
 	}
 
-	// 1. Initialize: Backup and clear content after [MANUAL_END] Private
+	// 1. Initialize: index existing AUTO sections and clear content after [MANUAL_END] Private
 	files, err := filepath.Glob(filepath.Join(RuleDir, "86*.yaml"))
-	backups := make(map[string][]byte) // filePath -> original content
+	// filePath -> 段名 -> 该规则集上一轮的完整 AUTO 段（本轮下载失败时回填用）
+	staleSections := make(map[string]map[string]string)
 	if err == nil {
 		for _, file := range files {
-			// 备份当前文件内容（truncate 前）
 			if content, readErr := os.ReadFile(file); readErr == nil {
-				backups[file] = content
+				staleSections[file] = indexAutoSections(content)
 			}
-			truncateFileAtMarker(file, "[MANUAL_END] Private")
+			truncateFileAtMarker(file, manualEndMarker)
 		}
 	}
 
@@ -211,6 +219,8 @@ func processRules(logger *log.Logger) error {
 	totalReadFailed := 0
 	totalRules := 0
 	totalEntries := 0
+	totalRestored := 0
+	totalRestoredRules := 0
 
 	for _, record := range records {
 		if len(record) < 5 {
@@ -246,6 +256,11 @@ func processRules(logger *log.Logger) error {
 		if err != nil {
 			logger.Printf("    ❌ 下载失败: %v", err)
 			totalDownloadFailed++
+			// 下载失败时回填上一轮的 AUTO 段，避免该规则集内容丢失
+			if n, ok := restoreStaleSection(logger, staleSections, targetFile, name); ok {
+				totalRestored++
+				totalRestoredRules += n
+			}
 			continue
 		}
 
@@ -254,6 +269,10 @@ func processRules(logger *log.Logger) error {
 		if err != nil {
 			logger.Printf("    ❌ 读取失败: %v", err)
 			totalReadFailed++
+			if n, ok := restoreStaleSection(logger, staleSections, targetFile, name); ok {
+				totalRestored++
+				totalRestoredRules += n
+			}
 			continue
 		}
 		processedLines := processAwkLogic(string(rawContent), behavior)
@@ -282,19 +301,10 @@ func processRules(logger *log.Logger) error {
 	if totalReadFailed > 0 {
 		logger.Printf("  读取失败: %d", totalReadFailed)
 	}
-	logger.Printf("------------------------------------------")
-
-	// 4. 验证：检查每个规则文件的规则数，不足阈值则回滚
-	const minRuleCount = 100
-	for file, backup := range backups {
-		ruleCount := countRulesInFile(file)
-		if ruleCount < minRuleCount {
-			logger.Printf("⚠️ %s 规则数 %d < %d，回滚到更新前版本", filepath.Base(file), ruleCount, minRuleCount)
-			os.WriteFile(file, backup, 0644)
-		} else {
-			logger.Printf("✅ %s 规则数 %d，更新有效", filepath.Base(file), ruleCount)
-		}
+	if totalRestored > 0 {
+		logger.Printf("  ♻️ 保留旧规则: %d 个规则集 / %d 条 (下载失败时沿用上次内容)", totalRestored, totalRestoredRules)
 	}
+	logger.Printf("------------------------------------------")
 
 	return nil
 }
@@ -332,14 +342,85 @@ func appendToFile(filePath, content string) {
 	f.WriteString(content)
 }
 
-// countRulesInFile 统计 86*.yaml 文件中的规则条目数（非空、非注释行）
-func countRulesInFile(filePath string) int {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return 0
+// indexAutoSections 从截断前的备份内容中提取全部 [AUTO: <name>] 段。
+// 返回 段名 -> 完整段文本（含头行、段尾分隔行和结尾空行），可直接交给 appendToFile 回写。
+// 只扫描 manualEndMarker 之后的内容，避免把 MANUAL 块的 '=' 分隔线误判为段尾；
+// 标记不存在时从头扫描（AUTO 段头格式足够特异，不会误判）。
+func indexAutoSections(content []byte) map[string]string {
+	sections := make(map[string]string)
+	lines := strings.Split(string(content), "\n")
+
+	// 与 truncateFileAtMarker 相同的定位谓词：从标记行之后开始
+	start := 0
+	for i, line := range lines {
+		if strings.Contains(line, manualEndMarker) {
+			start = i + 1
+			break
+		}
 	}
+
+	var (
+		cur      string // 当前段名；"" 表示不在段内
+		curBody  []string
+		skipping bool // 重复段名：收集但不保存（首次出现优先）
+	)
+	endSection := func(foundFooter bool) {
+		if cur == "" {
+			return
+		}
+		if !skipping {
+			if !foundFooter {
+				// 未闭合段（EOF 或下一个段头前无段尾）：补规范的段尾
+				curBody = append(curBody, "  "+autoSectionFooter)
+			}
+			sections[cur] = strings.Join(curBody, "\n") + "\n\n"
+		}
+		cur, curBody, skipping = "", nil, false
+	}
+
+	for _, line := range lines[start:] {
+		trimmed := strings.TrimSpace(line)
+
+		// 段头：  # === [AUTO: xxx] ===
+		if strings.HasPrefix(trimmed, autoSectionHeaderPrefix) && strings.HasSuffix(trimmed, autoSectionHeaderSuffix) {
+			endSection(false) // 前一段未闭合就遇到新段头，防御性补尾
+			tag := strings.TrimSpace(trimmed[len(autoSectionHeaderPrefix) : len(trimmed)-len(autoSectionHeaderSuffix)])
+			if tag == "" {
+				continue
+			}
+			_, dup := sections[tag]
+			cur, curBody, skipping = tag, []string{line}, dup
+			continue
+		}
+
+		if cur == "" {
+			continue
+		}
+
+		// 段尾：整行 TrimSpace 后完全等于分隔线（MANUAL 块的 42-'=' 行不会匹配）
+		if trimmed == autoSectionFooter {
+			curBody = append(curBody, line)
+			endSection(true)
+			continue
+		}
+
+		curBody = append(curBody, line)
+	}
+	endSection(false) // EOF 处未闭合段
+
+	return sections
+}
+
+// extractAutoSection 单段提取（indexAutoSections 的便捷封装，便于单元测试）
+func extractAutoSection(content []byte, name string) (string, bool) {
+	sec, ok := indexAutoSections(content)[name]
+	return sec, ok
+}
+
+// countAutoSectionRules 统计段内规则条数（非空、非注释行）
+func countAutoSectionRules(section string) int {
 	count := 0
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(section, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -347,6 +428,20 @@ func countRulesInFile(filePath string) int {
 		count++
 	}
 	return count
+}
+
+// restoreStaleSection 下载/处理失败时，把该规则集上一轮的 [AUTO: name] 段回填到目标文件。
+// 返回保留的规则条数；ok=false 表示没有可保留的旧段（首次编译或此前已丢失）。
+func restoreStaleSection(logger *log.Logger, stale map[string]map[string]string, targetFile, name string) (int, bool) {
+	sec, ok := stale[targetFile][name]
+	if !ok {
+		logger.Printf("    ⚠️ 无历史规则可保留 [AUTO: %s]（首次编译或此前已丢失）", name)
+		return 0, false
+	}
+	appendToFile(targetFile, sec)
+	n := countAutoSectionRules(sec)
+	logger.Printf("    ♻️ 保留 [AUTO: %s] 上次内容 %d 条", name, n)
+	return n, true
 }
 
 // processAwkLogic 模拟 bash 脚本中复杂的 awk 处理逻辑
