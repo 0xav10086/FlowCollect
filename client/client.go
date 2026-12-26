@@ -362,8 +362,11 @@ func main() {
 		if exe, err := os.Executable(); err == nil {
 			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "config.yaml"))
 		}
-		// Android 默认路径
-		candidates = append(candidates, "/data/adb/box/clash/config.yaml")
+		// Android 默认路径（优先 mihomo_box，兼容旧版 box_for_magisk）
+		candidates = append(candidates,
+			"/data/adb/mihomo_box/config.yaml",
+			"/data/adb/box/clash/config.yaml",
+		)
 
 		for _, p := range candidates {
 			if _, err := os.Stat(p); err == nil {
