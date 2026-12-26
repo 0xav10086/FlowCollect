@@ -26,16 +26,25 @@ import (
 
 // FlowCollectExtension 自定义顶层扩展字段
 type FlowCollectExtension struct {
-	RemoteServer       string `yaml:"remote-server"`
-	RemoteToken        string `yaml:"remote-token"`
-	DeviceID           string `yaml:"device-id"`
-	InsecureSkipVerify bool   `yaml:"insecure-skip-verify"`
+	RemoteServer       string   `yaml:"remote-server"`
+	RemoteToken        string   `yaml:"remote-token"`
+	DeviceID           string   `yaml:"device-id"`
+	InsecureSkipVerify bool     `yaml:"insecure-skip-verify"`
+	DNSServers         []string `yaml:"dns-servers"`
+}
+
+// ClashDNSConfig 读取 Clash config.yaml 中的 dns.default-nameserver 作为纯 Go DNS 候选
+type ClashDNSConfig struct {
+	DefaultNameserver []string `yaml:"default-nameserver"`
 }
 
 // ClashConfig 仅解析 FlowCollect 需要的字段，其余忽略
 type ClashConfig struct {
 	ExternalController string               `yaml:"external-controller"`
 	Secret             string               `yaml:"secret"`
+	MixedPort          int                  `yaml:"mixed-port"`
+	Port               int                  `yaml:"port"`
+	DNS                ClashDNSConfig       `yaml:"dns"`
 	FlowCollect        FlowCollectExtension `yaml:"x-flow-collect"`
 }
 
@@ -49,6 +58,8 @@ type Config struct {
 	DeviceID           string
 	LocalLogFile       string
 	InsecureSkipVerify bool
+	DNSServers         []string
+	LocalProxyURL      string
 }
 
 // ── 全局变量 ──
@@ -159,6 +170,13 @@ func loadConfig() error {
 	// 配置变更时重置缓存的 Mihomo 客户端，下次请求时重新探测
 	resetMihomoClient()
 
+	localProxyURL := ""
+	if cc.MixedPort > 0 {
+		localProxyURL = fmt.Sprintf("http://127.0.0.1:%d", cc.MixedPort)
+	} else if cc.Port > 0 {
+		localProxyURL = fmt.Sprintf("http://127.0.0.1:%d", cc.Port)
+	}
+
 	conf = Config{
 		MihomoAPIAddr:      resolveMihomoAPI(cc.ExternalController),
 		MihomoSecret:       cc.Secret,
@@ -167,6 +185,8 @@ func loadConfig() error {
 		DeviceID:           cc.FlowCollect.DeviceID,
 		LocalLogFile:       "node_traffic_stats.json",
 		InsecureSkipVerify: cc.FlowCollect.InsecureSkipVerify,
+		DNSServers:         buildDNSServerList(cc.FlowCollect.DNSServers, cc.DNS.DefaultNameserver),
+		LocalProxyURL:      localProxyURL,
 	}
 
 	// 兜底：如果 x-flow-collect 未配置，使用默认值
@@ -565,12 +585,24 @@ func websocketManager() {
 		headers := http.Header{}
 		headers.Set("Authorization", "Bearer "+currConf.RemoteToken)
 		dialer := *websocket.DefaultDialer
+		dialer.NetDialContext = newResilientDialContext(currConf.DNSServers, false)
 		if currConf.InsecureSkipVerify {
 			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		}
 
 		fmt.Printf("[WebSocket] 正在连接到 %s...\n", wsURL)
 		wsConn, _, err = dialer.Dial(wsURL, headers)
+		if err != nil && currConf.LocalProxyURL != "" {
+			if proxyURL, parseErr := url.Parse(currConf.LocalProxyURL); parseErr == nil {
+				fmt.Printf("[WebSocket] 直连失败 (%v)，尝试通过本地代理 (%s) 连接...\n", err, currConf.LocalProxyURL)
+				proxyDialer := *websocket.DefaultDialer
+				proxyDialer.Proxy = http.ProxyURL(proxyURL)
+				if currConf.InsecureSkipVerify {
+					proxyDialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				}
+				wsConn, _, err = proxyDialer.Dial(wsURL, headers)
+			}
+		}
 		if err != nil {
 			fmt.Printf("[WebSocket] 连接失败: %v。5秒后重试...\n", err)
 			time.Sleep(5 * time.Second)
