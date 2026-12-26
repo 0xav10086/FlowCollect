@@ -8,8 +8,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY *.go ./
+ARG VERSION=v1.2.1
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -ldflags="-s -w" -o /flow_server .
+    go build -ldflags="-s -w -X main.serverVersion=${VERSION}" -o /flow_server .
 
 # ── Runner: 最小运行时镜像 ──
 FROM alpine:3.20

@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -241,4 +243,84 @@ func TestRestoreStaleSection(t *testing.T) {
 			t.Fatalf("nil 索引应返回 (0, false), got (%d, %v)", n, ok)
 		}
 	})
+}
+
+func TestTargetMappingConsistency(t *testing.T) {
+	cases := []struct {
+		target string
+		want   string
+	}{
+		{"JP", "86JPRules.yaml"},
+		{"Japan", "86JPRules.yaml"},
+		{"HK", "86HKRules.yaml"},
+		{"US", "86USRules.yaml"},
+		{"bemly", "86BemlyRules.yaml"},
+		{"Switch", "86SwitchRules.yaml"},
+		{"DIRECT", "86DirectRules.yaml"},
+		{"REJECT", "86RejectRules.yaml"},
+		{"Unknown", ""},
+	}
+
+	for _, tc := range cases {
+		gotA := getTargetFile(tc.target)
+		gotB := targetToFile(tc.target)
+		if gotA != tc.want {
+			t.Errorf("getTargetFile(%q) = %q, want %q", tc.target, gotA, tc.want)
+		}
+		if gotB != gotA {
+			t.Errorf("targetToFile(%q) = %q, want same as getTargetFile (%q)", tc.target, gotB, gotA)
+		}
+	}
+}
+
+func TestLoadTemplateSections(t *testing.T) {
+	dir := t.TempDir()
+
+	validTpl := strings.Join([]string{
+		"proxies:",
+		"  - name: node-a",
+		"    type: ss",
+		"proxy-groups:",
+		"  - name: group-a",
+		"    type: select",
+		"rules:",
+		"  - MATCH,DIRECT",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "node_a.yaml"), []byte(validTpl), 0644); err != nil {
+		t.Fatalf("写入 validTpl 失败: %v", err)
+	}
+
+	onlyProxiesTpl := strings.Join([]string{
+		"proxies:",
+		"  - name: node-b",
+		"    type: vmess",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "node_b.yaml"), []byte(onlyProxiesTpl), 0644); err != nil {
+		t.Fatalf("写入 onlyProxiesTpl 失败: %v", err)
+	}
+
+	ignoredRuleTpl := "proxies:\n  - name: should-ignore\n"
+	if err := os.WriteFile(filepath.Join(dir, "86ignored.yaml"), []byte(ignoredRuleTpl), 0644); err != nil {
+		t.Fatalf("写入 ignoredRuleTpl 失败: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "empty.yaml"), []byte("   \n\n"), 0644); err != nil {
+		t.Fatalf("写入 empty.yaml 失败: %v", err)
+	}
+
+	proxies, groups, count := loadTemplateSections(dir)
+	if count != 2 {
+		t.Fatalf("templateCount = %d, want 2", count)
+	}
+	if !strings.Contains(proxies, "node-a") || !strings.Contains(proxies, "node-b") {
+		t.Fatalf("proxies 缺少期望节点: %q", proxies)
+	}
+	if strings.Contains(proxies, "should-ignore") {
+		t.Fatalf("proxies 不应包含 86*.yaml 内容: %q", proxies)
+	}
+	if !strings.Contains(groups, "group-a") {
+		t.Fatalf("proxyGroups 缺少期望策略组: %q", groups)
+	}
 }

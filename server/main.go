@@ -13,7 +13,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-const serverVersion = "v1.2.0"
+var serverVersion = "v1.2.1"
 
 func main() {
 	// 0. 确保运行时目录存在
@@ -192,6 +192,7 @@ func main() {
 		protected.Use(TokenAuthMiddleware())
 		{
 			protected.GET("/stats", handleGetStats)
+			protected.GET("/history", handleGetHistory)
 			protected.GET("/devices", handleGetDevices)
 			protected.GET("/fake/stats", handleFakeGetStats)
 			// 触发节点更新的接口，为了安全起见必须鉴权

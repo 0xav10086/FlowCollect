@@ -1,29 +1,50 @@
-[server]
-; 监听端口（格式 :端口号）
-ListenPort  = :8686
-; API 鉴权 Token
-ServerToken = YourSecretToken
-; SQLite 数据库路径（Docker 模式必须使用容器内绝对路径，如 /app/data/traffic.db）
-DBPath      = ./data/traffic.db
+; ==============================================================================
+; FlowCollect 服务端运行时配置模板 (ServerSetting.ini.example)
+; 部署提示：复制为 configs/ServerSetting.ini 后修改；切勿提交真实密钥或订阅链接。
+; ==============================================================================
 
-; 订阅源配置（键为本地文件名，值为远程 URL）
+[server]
+; HTTP 监听地址（Docker 部署务必使用 :8686，宿主机暴露端口由 docker-compose.yml 控制）
+ListenPort  = :8686
+
+; 服务端统一 API 鉴权 Token（用于 /api/*、/sub、/templates/* 与 Sidecar 上报）
+ServerToken = YourSecretToken
+
+; SQLite 数据库路径（Docker 部署务必使用容器内绝对路径 /app/data/traffic.db）
+DBPath      = /app/data/traffic.db
+
+; 订阅源列表（每行一个，首行以 SubUrls = 开头，后续行保持空格缩进）
+; 格式: ["本地文件名.yaml"]="远程订阅URL"
 SubUrls     = ["bemly_node.yaml"]="https://example.com/bemly.yaml",
               ["cf_node.yaml"]="https://example.com/cf.yaml"
 
-; 主订阅文件名（相对于 templates/ 目录，用于 ReadMainSubConfig 动态读取）
-MainSubFile = main_sub.yaml
+; 订阅节点与规则集的自动更新间隔（单位：秒，默认 604800 = 7 天）
+SubUrls_Update_Time = 604800
+RuleSet_Update_Time = 604800
 
-; 是否从主订阅 YAML 文件中动态读取端口和 Token 并覆盖上方的 ListenPort / ServerToken
-; 读取 Clash YAML 中的 mixed-port（或 port）和 secret 字段
-; 开启后，启动时将自动解析 MainSubFile 并覆盖 INI 中的配置
+; 主订阅文件名（相对于 templates/ 目录）
+MainSubFile = PowerBy0xav10086
+
+; 是否启动时从 MainSubFile 中提取 mixed-port/port 与 secret 覆盖上方 ListenPort/ServerToken
 ReadMainSubConfig = false
 
-; 外部健康检查 URL（留空则禁用，每 5 分钟检查一次，仅报告状态）
-; HealthCheckURL = https://subscription.0xav10086.space/health
+; 外部健康检查 URL（留空则禁用，每 5 分钟检查一次，仅记录日志）
+HealthCheckURL =
+
+[dashboard]
+; Web 仪表盘（https://dash.your-domain/）登录账号密码
+; - Username 留空时，自动回退使用 [smtp] 中的 EmailUser
+; - Password 留空时，自动回退使用 [server] 中的 ServerToken
+; - 如需与 Clash 订阅 Token 解耦，可在此单独设置登录密码（登录成功后后端仍下发 ServerToken 供 API 鉴权）
+Username = your-qq@qq.com
+Password =
 
 [smtp]
+; 邮件告警与每日流量日报（QQ 邮箱示例）
+; - 发送给自己时，EmailUser 与 EmailTo 填写同一个邮箱即可
+; - EmailPass 必须填写 QQ 邮箱【16 位 SMTP 授权码】，而非 QQ 登录密码
 SMTPHost  = smtp.qq.com
 SMTPPort  = 587
-EmailUser = qq@qq.com
-EmailPass = emailpass
-EmailTo   = qq@qq.com
+EmailUser = your-qq@qq.com
+EmailPass = your-16-char-smtp-auth-code
+EmailTo   = your-qq@qq.com

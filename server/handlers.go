@@ -60,12 +60,19 @@ func handleAuth(c *gin.Context) {
 	}
 
 	confLock.RLock()
-	validUser := conf.EmailUser
-	validPass := conf.ServerToken
+	validUser := conf.DashUser
+	if validUser == "" {
+		validUser = conf.EmailUser
+	}
+	validPass := conf.DashPass
+	if validPass == "" {
+		validPass = conf.ServerToken
+	}
+	apiToken := conf.ServerToken
 	confLock.RUnlock()
 
 	if validUser != "" && loginReq.Username == validUser && loginReq.Password == validPass {
-		c.JSON(http.StatusOK, gin.H{"token": validPass})
+		c.JSON(http.StatusOK, gin.H{"token": apiToken})
 		return
 	}
 
@@ -74,7 +81,8 @@ func handleAuth(c *gin.Context) {
 
 // Vue3 后端接口逻辑
 func handleGetStats(c *gin.Context) {
-	today := time.Now().Truncate(24 * time.Hour)
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
 	// 1. 统计今日各节点流量排行
 	type NodeResult struct {
@@ -97,10 +105,14 @@ func handleGetStats(c *gin.Context) {
 	db.Model(&TrafficRecord{}).Where("timestamp >= ? AND is_proxy = ?", today, false).Select("COALESCE(SUM(up_delta), 0)").Scan(&summary.LocalUp)
 	db.Model(&TrafficRecord{}).Where("timestamp >= ? AND is_proxy = ?", today, false).Select("COALESCE(SUM(down_delta), 0)").Scan(&summary.LocalDown)
 
-	// 3. 获取最新的订阅快照
+	// 3. 获取最新的订阅快照与主订阅模板名
 	var subStats []SubSnapshot
 	confLock.RLock()
-	subUrls := conf.SubUrls
+	subUrls := make(map[string]string, len(conf.SubUrls))
+	for k, v := range conf.SubUrls {
+		subUrls[k] = v
+	}
+	mainSubFile := conf.MainSubFile
 	confLock.RUnlock()
 
 	for _, url := range subUrls {
@@ -139,6 +151,13 @@ func handleGetStats(c *gin.Context) {
 	var firstSeens []DeviceFirstSeen
 	db.Model(&TrafficRecord{}).Select("device_id, MIN(timestamp) as first_seen").Group("device_id").Scan(&firstSeens)
 
+	type DeviceLastSeen struct {
+		DeviceID string
+		LastSeen time.Time
+	}
+	var lastSeens []DeviceLastSeen
+	db.Model(&TrafficRecord{}).Select("device_id, MAX(timestamp) as last_seen").Group("device_id").Scan(&lastSeens)
+
 	// 查询每个设备今日最新一条记录的活跃连接数
 	activeConnsMap := make(map[string]int)
 	for _, devID := range deviceIDs {
@@ -166,6 +185,10 @@ func handleGetStats(c *gin.Context) {
 	for _, s := range firstSeens {
 		firstSeenMap[s.DeviceID] = s.FirstSeen
 	}
+	lastSeenMap := make(map[string]time.Time)
+	for _, s := range lastSeens {
+		lastSeenMap[s.DeviceID] = s.LastSeen
+	}
 
 	// c. 组装最终数据
 	for _, devID := range deviceIDs {
@@ -176,9 +199,16 @@ func handleGetStats(c *gin.Context) {
 		for _, nu := range devNodes {
 			devNodeDetails = append(devNodeDetails, gin.H{"name": nu.NodeName, "up_value": nu.Up, "down_value": nu.Down, "formatted_value": formatNetworkBytes(float64(nu.Up + nu.Down))})
 		}
+		lastSeen := lastSeenMap[devID]
+		var lastSeenUnix int64
+		if !lastSeen.IsZero() {
+			lastSeenUnix = lastSeen.Unix()
+		}
+		isOnline := !lastSeen.IsZero() && now.Sub(lastSeen) <= 90*time.Second
 
 		deviceStats = append(deviceStats, gin.H{
 			"device_name": devID, "uptime": int64(time.Since(firstSeenMap[devID]).Seconds()),
+			"last_seen": lastSeenUnix, "is_online": isOnline,
 			"current_up": devToday.Up, "current_down": devToday.Down, "formatted_current_up": formatNetworkBytes(float64(devToday.Up)), "formatted_current_down": formatNetworkBytes(float64(devToday.Down)),
 			"total_up": devTotal.Up, "total_down": devTotal.Down, "formatted_total_up": formatNetworkBytes(float64(devTotal.Up)), "formatted_total_down": formatNetworkBytes(float64(devTotal.Down)),
 			"active_connections": activeConnsMap[devID], "closed_connections": 0, "total_connections": activeConnsMap[devID],
@@ -187,11 +217,94 @@ func handleGetStats(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"date":         today.Format("2006-01-02"),
-		"summary":      summary,
-		"node_stats":   nodeStats,
-		"sub_stats":    subStats,
-		"device_stats": deviceStats,
+		"date":          today.Format("2006-01-02"),
+		"main_sub_file": mainSubFile,
+		"summary":       summary,
+		"node_stats":    nodeStats,
+		"sub_stats":     subStats,
+		"device_stats":  deviceStats,
+	})
+}
+
+// HistoryPoint 表示单个时间桶内的代理/直连流量聚合结果
+type HistoryPoint struct {
+	Timestamp  int64  `json:"timestamp"`
+	Label      string `json:"label"`
+	ProxyUp    int64  `json:"proxy_up"`
+	ProxyDown  int64  `json:"proxy_down"`
+	DirectUp   int64  `json:"direct_up"`
+	DirectDown int64  `json:"direct_down"`
+	TotalUp    int64  `json:"total_up"`
+	TotalDown  int64  `json:"total_down"`
+}
+
+func resolveHistoryWindow(rangeKey string) (normalized string, bucket time.Duration, count int, labelFmt string) {
+	switch rangeKey {
+	case "1h":
+		return "1h", 2 * time.Minute, 30, "15:04"
+	case "7d":
+		return "7d", 6 * time.Hour, 28, "01-02 15:00"
+	default:
+		return "24h", time.Hour, 24, "15:04"
+	}
+}
+
+// aggregateHistoryBuckets 将流量记录按连续时间桶聚合（空桶补 0），供 /api/history 与单元测试共用
+func aggregateHistoryBuckets(records []TrafficRecord, now time.Time, rangeKey string) (string, int64, []HistoryPoint) {
+	normalized, bucket, count, labelFmt := resolveHistoryWindow(rangeKey)
+	loc := now.Location()
+	// 将 now 对齐到当前时间桶起点（本地时区）
+	endAligned := now.In(loc).Truncate(bucket)
+	start := endAligned.Add(-time.Duration(count-1) * bucket)
+
+	points := make([]HistoryPoint, count)
+	for i := 0; i < count; i++ {
+		ts := start.Add(time.Duration(i) * bucket)
+		points[i] = HistoryPoint{
+			Timestamp: ts.Unix(),
+			Label:     ts.Format(labelFmt),
+		}
+	}
+
+	for _, rec := range records {
+		recTime := rec.Timestamp.In(loc)
+		if recTime.Before(start) {
+			continue
+		}
+		idx := int(recTime.Sub(start) / bucket)
+		if idx < 0 || idx >= count {
+			continue
+		}
+		if rec.IsProxy {
+			points[idx].ProxyUp += rec.UpDelta
+			points[idx].ProxyDown += rec.DownDelta
+		} else {
+			points[idx].DirectUp += rec.UpDelta
+			points[idx].DirectDown += rec.DownDelta
+		}
+		points[idx].TotalUp += rec.UpDelta
+		points[idx].TotalDown += rec.DownDelta
+	}
+
+	return normalized, int64(bucket / time.Second), points
+}
+
+// handleGetHistory 返回按时间桶聚合的历史流量序列（?range=1h|24h|7d）
+func handleGetHistory(c *gin.Context) {
+	now := time.Now()
+	rangeKey := c.DefaultQuery("range", "24h")
+	normalized, bucket, count, _ := resolveHistoryWindow(rangeKey)
+	endAligned := now.Truncate(bucket)
+	startTime := endAligned.Add(-time.Duration(count-1) * bucket)
+
+	var records []TrafficRecord
+	db.Where("timestamp >= ?", startTime).Order("timestamp ASC").Find(&records)
+
+	_, bucketSec, points := aggregateHistoryBuckets(records, now, normalized)
+	c.JSON(http.StatusOK, gin.H{
+		"range":          normalized,
+		"bucket_seconds": bucketSec,
+		"points":         points,
 	})
 }
 

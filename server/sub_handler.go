@@ -54,7 +54,7 @@ func parseYAMLSection(content, key string) string {
 
 // loadTemplateSections 读取目录下所有 *.yaml 节点模板文件，
 // 提取每个文件的 proxies 和 proxy-groups section，合并后返回。
-func loadTemplateSections(dir string) (proxies string, proxyGroups string) {
+func loadTemplateSections(dir string) (proxies string, proxyGroups string, templateCount int) {
 	matches, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		log.Printf("[Sub] 搜索模板文件失败: %v", err)
@@ -82,6 +82,8 @@ func loadTemplateSections(dir string) (proxies string, proxyGroups string) {
 			continue
 		}
 
+		contributed := false
+
 		sec := parseYAMLSection(content, "proxies")
 		if sec != "" {
 			// 去掉第一行（"proxies:"），只保留列表项部分
@@ -90,6 +92,7 @@ func loadTemplateSections(dir string) (proxies string, proxyGroups string) {
 				trimmed := strings.TrimSpace(lines[1])
 				if trimmed != "" {
 					allProxies = append(allProxies, lines[1])
+					contributed = true
 				}
 			}
 		}
@@ -101,8 +104,13 @@ func loadTemplateSections(dir string) (proxies string, proxyGroups string) {
 				trimmed := strings.TrimSpace(lines[1])
 				if trimmed != "" {
 					allGroups = append(allGroups, lines[1])
+					contributed = true
 				}
 			}
+		}
+
+		if contributed {
+			templateCount++
 		}
 	}
 
@@ -186,26 +194,9 @@ func loadRuleSets(ruleDir string) map[string]string {
 	return result
 }
 
-// targetToFile 将 CSV 中的 target 名映射到对应的规则集文件名
+// targetToFile 将 CSV 中的 target 名映射到对应的规则集文件名（复用 yaml_config.go 中的映射）
 func targetToFile(target string) string {
-	switch target {
-	case "Japan":
-		return "86JPRules.yaml"
-	case "HK":
-		return "86HKRules.yaml"
-	case "US":
-		return "86USRules.yaml"
-	case "bemly":
-		return "86BemlyRules.yaml"
-	case "Switch":
-		return "86SwitchRules.yaml"
-	case "DIRECT":
-		return "86DirectRules.yaml"
-	case "REJECT":
-		return "86RejectRules.yaml"
-	default:
-		return ""
-	}
+	return getTargetFile(target)
 }
 
 // handleSub 处理 GET /sub 请求，动态生成并返回 Clash 订阅配置。
@@ -226,7 +217,7 @@ func handleSub(c *gin.Context) {
 	log.Printf("[Sub] 收到订阅请求: %s (device=%s)", c.ClientIP(), c.Query("device"))
 
 	// 1. 合并所有节点模板的 proxies 和 proxy-groups
-	proxiesSection, proxyGroupsSection := loadTemplateSections(TemplatesDir)
+	proxiesSection, proxyGroupsSection, templateCount := loadTemplateSections(TemplatesDir)
 
 	// 2. 读取 CSV 规则清单
 	_, orderedTargets := readCSVRules(CSVFile)
@@ -329,7 +320,7 @@ func handleSub(c *gin.Context) {
 
 	// 5. 返回 YAML 响应
 	c.Data(http.StatusOK, "text/yaml; charset=utf-8", []byte(sb.String()))
-	log.Printf("[Sub] 订阅已下发: %d 个模板, %d 条规则链", proxiesSection != "", ruleCount)
+	log.Printf("[Sub] 订阅已下发: %d 个模板, %d 条规则链", templateCount, ruleCount)
 }
 
 // handleTemplateFile 处理 GET /templates/*filepath 请求，返回 templates 目录下的原始文件。

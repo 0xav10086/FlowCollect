@@ -25,6 +25,8 @@ type ServerConfig struct {
 	EmailUser         string
 	EmailPass         string
 	EmailTo           string
+	DashUser          string            // Web 仪表盘登录用户名（留空则回退到 EmailUser）
+	DashPass          string            // Web 仪表盘登录密码（留空则回退到 ServerToken）
 	SubUrls           map[string]string // 变更为 map，键为 filename，值为 url
 	MainSubFile       string            // 主订阅文件路径（相对于 templates/ 目录）
 	ReadMainSubConfig bool              // 是否从主订阅文件读取端口和 Token 配置
@@ -148,6 +150,13 @@ func loadConfig() error {
 					if v, err := strconv.Atoi(val); err == nil && v > 0 {
 						conf.RuleSetUpdateTime = v
 					}
+				}
+			case "dashboard":
+				switch lowerKey {
+				case "username", "dashuser":
+					conf.DashUser = val
+				case "password", "dashpass":
+					conf.DashPass = val
 				}
 			case "smtp":
 				switch lowerKey {

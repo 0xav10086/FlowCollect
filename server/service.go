@@ -112,7 +112,10 @@ func processDailyReport() {
 	db.Model(&TrafficRecord{}).Where("timestamp >= ? AND is_proxy = ?", today, false).Select("COALESCE(SUM(up_delta + down_delta), 0)").Scan(&localTotal)
 
 	confLock.RLock()
-	subUrls := conf.SubUrls
+	subUrls := make(map[string]string, len(conf.SubUrls))
+	for k, v := range conf.SubUrls {
+		subUrls[k] = v
+	}
 	confLock.RUnlock()
 
 	subMsg := "【机场详情】\n"
@@ -136,8 +139,12 @@ func processDailyReport() {
 				daysLeft = (total - used) / dailyUsed
 			}
 
-			subMsg += fmt.Sprintf("- 机场 (%s): %s...\n  今日消耗: %s | 剩余: %s | 预计还可用 %d 天\n",
-				fileName, url[:15], formatBytes(dailyUsed), formatBytes(total-used), daysLeft)
+			urlPreview := url
+			if len(urlPreview) > 15 {
+				urlPreview = urlPreview[:15] + "..."
+			}
+			subMsg += fmt.Sprintf("- 机场 (%s): %s\n  今日消耗: %s | 剩余: %s | 预计还可用 %d 天\n",
+				fileName, urlPreview, formatBytes(dailyUsed), formatBytes(total-used), daysLeft)
 		}
 	}
 
@@ -168,7 +175,10 @@ func updateSubscriptionData() {
 	today := time.Now().Truncate(24 * time.Hour)
 
 	confLock.RLock()
-	subUrls := conf.SubUrls
+	subUrls := make(map[string]string, len(conf.SubUrls))
+	for k, v := range conf.SubUrls {
+		subUrls[k] = v
+	}
 	confLock.RUnlock()
 
 	for fileName, url := range subUrls {

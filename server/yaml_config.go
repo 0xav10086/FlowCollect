@@ -46,7 +46,15 @@ func HandleTriggerUpdate(c *gin.Context) {
 
 // updateSubUrls 下载订阅节点文件（原 triggerUpdateTask Phase 1）
 func updateSubUrls() {
-	logger := log.Default()
+	updateSubUrlsWithLogger(log.Default())
+}
+
+// updateSubUrlsWithLogger 下载订阅节点文件，并将明细日志写入指定 logger。
+// 返回是否存在下载或覆盖失败。
+func updateSubUrlsWithLogger(logger *log.Logger) bool {
+	if logger == nil {
+		logger = log.Default()
+	}
 	logger.Println("--> Updating subscriptions...")
 
 	if err := os.MkdirAll(RuleDir, 0755); err != nil {
@@ -54,9 +62,13 @@ func updateSubUrls() {
 	}
 
 	confLock.RLock()
-	subUrls := conf.SubUrls
+	subUrls := make(map[string]string, len(conf.SubUrls))
+	for k, v := range conf.SubUrls {
+		subUrls[k] = v
+	}
 	confLock.RUnlock()
 
+	hasError := false
 	for fileName, url := range subUrls {
 		logger.Printf("⏳ Fetching nodes for [%s]...", fileName)
 		targetFile := filepath.Join(TemplatesDir, fileName)
@@ -66,25 +78,43 @@ func updateSubUrls() {
 		if err != nil {
 			logger.Printf("❌ Failed to update [%s]: %v. Retaining old file.", fileName, err)
 			os.Remove(tempFile)
+			hasError = true
 		} else {
 			if err := os.Rename(tempFile, targetFile); err != nil {
 				logger.Printf("❌ 覆盖文件失败 [%s]: %v", fileName, err)
+				hasError = true
 			} else {
 				logger.Printf("✅ Successfully updated [%s].", fileName)
 			}
 		}
 	}
+
+	return hasError
 }
 
 // updateRuleSets 编译规则集（原 triggerUpdateTask Phase 2）
 func updateRuleSets() {
-	logger := log.Default()
-	logger.Println("--> Compiling cloud rule sets...")
-	if err := processRules(logger); err != nil {
-		logger.Printf("❌ RuleSet compilation failed: %v\n", err)
-	} else {
-		logger.Println("✅ All rule sets successfully compiled!")
+	updateRuleSetsWithLogger(log.Default())
+}
+
+// updateRuleSetsWithLogger 编译规则集，并将明细日志写入指定 logger。
+// 返回是否存在编译错误或部分规则集下载/读取失败。
+func updateRuleSetsWithLogger(logger *log.Logger) bool {
+	if logger == nil {
+		logger = log.Default()
 	}
+	logger.Println("--> Compiling cloud rule sets...")
+	hasFailure, err := processRulesWithStats(logger)
+	if err != nil {
+		logger.Printf("❌ RuleSet compilation failed: %v\n", err)
+		return true
+	}
+	if hasFailure {
+		logger.Println("⚠️ RuleSet compilation finished with partial download/read failures (stale AUTO sections preserved).")
+		return true
+	}
+	logger.Println("✅ All rule sets successfully compiled!")
+	return false
 }
 
 // triggerUpdateTask 是真正的执行函数，供 HTTP handler 和手动触发复用
@@ -101,10 +131,14 @@ func triggerUpdateTask() {
 	hasError := false
 
 	// Phase 1: SubUrls
-	updateSubUrls()
+	if updateSubUrlsWithLogger(logger) {
+		hasError = true
+	}
 
 	// Phase 2: RuleSets
-	updateRuleSets()
+	if updateRuleSetsWithLogger(logger) {
+		hasError = true
+	}
 
 	logger.Println("===================================================")
 	logger.Printf("🎉 [%s] Auto-Update Task Finished\n", time.Now().Format("2006-01-02 15:04:05"))
@@ -179,8 +213,14 @@ func getTargetFile(target string) string {
 
 // processRules 处理规则生成逻辑
 func processRules(logger *log.Logger) error {
+	_, err := processRulesWithStats(logger)
+	return err
+}
+
+// processRulesWithStats 处理规则生成逻辑，并额外返回是否存在下载或读取失败。
+func processRulesWithStats(logger *log.Logger) (bool, error) {
 	if _, err := os.Stat(CSVFile); os.IsNotExist(err) {
-		return fmt.Errorf("Rule collection CSV not found: %s", CSVFile)
+		return true, fmt.Errorf("Rule collection CSV not found: %s", CSVFile)
 	}
 
 	// 1. Initialize: index existing AUTO sections and clear content after [MANUAL_END] Private
@@ -199,14 +239,14 @@ func processRules(logger *log.Logger) error {
 	// 2. Parse CSV and process rules
 	csvData, err := os.ReadFile(CSVFile)
 	if err != nil {
-		return fmt.Errorf("读取 CSV 失败: %v", err)
+		return true, fmt.Errorf("读取 CSV 失败: %v", err)
 	}
 
 	reader := csv.NewReader(strings.NewReader(string(csvData)))
 	reader.FieldsPerRecord = -1 // 允许不一致的列数
 	records, err := reader.ReadAll()
 	if err != nil {
-		return fmt.Errorf("解析 CSV 失败: %v", err)
+		return true, fmt.Errorf("解析 CSV 失败: %v", err)
 	}
 
 	tempRawFile := filepath.Join(TemplatesDir, "raw.tmp")
@@ -237,12 +277,13 @@ func processRules(logger *log.Logger) error {
 		}
 		totalEntries++
 
-		targetFile := filepath.Join(RuleDir, getTargetFile(target))
-		if getTargetFile(target) == "" {
+		targetFileName := getTargetFile(target)
+		if targetFileName == "" {
 			logger.Printf("  ⚠️  跳过 %s: 未知 target '%s'", name, target)
 			totalSkipped++
 			continue
 		}
+		targetFile := filepath.Join(RuleDir, targetFileName)
 		if _, err := os.Stat(targetFile); os.IsNotExist(err) {
 			logger.Printf("  ⚠️  跳过 %s: 目标文件 %s 不存在", name, targetFile)
 			totalSkipped++
@@ -306,7 +347,7 @@ func processRules(logger *log.Logger) error {
 	}
 	logger.Printf("------------------------------------------")
 
-	return nil
+	return totalDownloadFailed > 0 || totalReadFailed > 0, nil
 }
 
 // truncateFileAtMarker 模拟 bash 中的 sed -i '/\[MANUAL_END\] Private/q'
