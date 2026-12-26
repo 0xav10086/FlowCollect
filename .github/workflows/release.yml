@@ -101,8 +101,9 @@ jobs:
           GOOS: linux
           GOARCH: amd64
         run: |
-          go build -o "../flow_server_linux" -ldflags="-s -w" .
-          echo "Built flow_server_linux"
+          VERSION="${{ inputs.tag || github.ref_name }}"
+          go build -o "../flow_server_linux" -ldflags="-s -w -X main.serverVersion=${VERSION}" .
+          echo "Built flow_server_linux (${VERSION})"
           file "../flow_server_linux"
 
       # ── 构建 smart_spend 前端 ──
@@ -114,27 +115,48 @@ jobs:
         working-directory: ./smart_spend
         run: npm run build
 
-      # ── 下载 metacubexd 最新 Release 的 compressed-dist.tgz ──
-      - name: Download metacubexd panel
+      # ── 准备 metacubexd 面板（优先 Fork Release -> 仓库内定制产物 -> 上游 Release 回退） ──
+      - name: Prepare metacubexd panel
         run: |
+          rm -rf metacubexd_dist
           mkdir -p metacubexd_dist
-          # 获取最新 Release 的下载 URL
-          DOWNLOAD_URL=$(curl -sL "https://api.github.com/repos/MetaCubeX/metacubexd/releases/latest" \
-            | python3 -c "
+
+          fetch_release_asset() {
+            local repo="$1"
+            curl -sfL "https://api.github.com/repos/${repo}/releases/latest" \
+              | python3 -c "
           import sys, json
-          data = json.load(sys.stdin)
+          try:
+              data = json.load(sys.stdin)
+          except Exception:
+              sys.exit(0)
           for asset in data.get('assets', []):
-              if asset['name'] == 'compressed-dist.tgz':
-                  print(asset['browser_download_url'])
+              if asset.get('name') == 'compressed-dist.tgz':
+                  print(asset.get('browser_download_url', ''))
                   break
-          ")
-          if [ -z "$DOWNLOAD_URL" ]; then
-            echo "::error::Failed to find compressed-dist.tgz in metacubexd latest release"
-            exit 1
+          " 2>/dev/null || true
+          }
+
+          FORK_URL="$(fetch_release_asset "0xav10086/metacubexd")"
+          if [ -n "${FORK_URL}" ]; then
+            echo "Using forked 0xav10086/metacubexd release: ${FORK_URL}"
+            curl -sL "${FORK_URL}" -o metacubexd_dist/compressed-dist.tgz
+            tar xzf metacubexd_dist/compressed-dist.tgz -C metacubexd_dist/
+          elif [ -f "smart_spend/metacubexd/index.html" ]; then
+            echo "No release found on 0xav10086/metacubexd; using vendored smart_spend/metacubexd/"
+            cp -r smart_spend/metacubexd/* metacubexd_dist/
+          else
+            echo "::warning::Falling back to upstream MetaCubeX/metacubexd latest release (custom fork changes may be missing)"
+            UPSTREAM_URL="$(fetch_release_asset "MetaCubeX/metacubexd")"
+            if [ -z "${UPSTREAM_URL}" ]; then
+              echo "::error::Failed to find compressed-dist.tgz in MetaCubeX/metacubexd latest release"
+              exit 1
+            fi
+            echo "Downloading upstream metacubexd from: ${UPSTREAM_URL}"
+            curl -sL "${UPSTREAM_URL}" -o metacubexd_dist/compressed-dist.tgz
+            tar xzf metacubexd_dist/compressed-dist.tgz -C metacubexd_dist/
           fi
-          echo "Downloading metacubexd from: ${DOWNLOAD_URL}"
-          curl -sL "$DOWNLOAD_URL" -o metacubexd_dist/compressed-dist.tgz
-          tar xzf metacubexd_dist/compressed-dist.tgz -C metacubexd_dist/
+
           echo "metacubexd contents:"
           ls -la metacubexd_dist/
 
@@ -163,9 +185,10 @@ jobs:
           if [ -d "metacubexd_dist/dist" ]; then
             cp -r metacubexd_dist/dist/* "${STAGING}/web/node-panel/"
           else
-            # 如果直接解压到当前目录
+            # 如果直接解压到当前目录或来自 smart_spend/metacubexd/
             cp -r metacubexd_dist/* "${STAGING}/web/node-panel/" 2>/dev/null || true
           fi
+          rm -f "${STAGING}/web/node-panel/compressed-dist.tgz"
 
           # 4. 显示最终结构
           echo "=== Package structure ==="
@@ -271,6 +294,8 @@ jobs:
         with:
           context: ./server
           push: true
+          build-args: |
+            VERSION=${{ inputs.tag || github.ref_name }}
           tags: |
             ghcr.io/${{ github.repository_owner }}/flow-collect-server:${{ github.ref_name }}
             ghcr.io/${{ github.repository_owner }}/flow-collect-server:latest

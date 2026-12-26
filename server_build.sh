@@ -4,6 +4,7 @@
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SMART_SPEND_DIR="$ROOT_DIR/smart_spend"
 SERVER_DIR="$ROOT_DIR/server"
+SERVER_BIN_DIR="$SERVER_DIR/bin"
 DIST_DIR="$SMART_SPEND_DIR/dist"
 
 echo "====================================================="
@@ -43,27 +44,15 @@ if [ ! -d "$SERVER_DIR" ]; then
 fi
 
 cd "$SERVER_DIR" || exit 1
+mkdir -p "$SERVER_BIN_DIR"
+OUTPUT_FILE="$SERVER_BIN_DIR/flow_server"
 
 # Detect Operating System for informational purposes and specific build commands
 OS_TYPE=$(uname -s)
 echo "Detected Host OS: $OS_TYPE"
-echo "Targeting Linux OS compilation..."
+echo "Targeting Linux AMD64 static compilation..."
 
-if [[ "$OS_TYPE" == "Linux"* ]]; then
-    # Linux host
-    GOOS=linux GOARCH=amd64 go build -o flow_collect_server .
-elif [[ "$OS_TYPE" == "Darwin"* ]]; then
-    # macOS host
-    GOOS=linux GOARCH=amd64 go build -o flow_collect_server .
-elif [[ "$OS_TYPE" == "MINGW"* || "$OS_TYPE" == "CYGWIN"* || "$OS_TYPE" == "MSYS"* ]]; then
-    # Windows host (Git Bash, MSYS, Cygwin)
-    export GOOS=linux
-    export GOARCH=amd64
-    go build -o flow_collect_server .
-else
-    # Fallback for any other OS
-    GOOS=linux GOARCH=amd64 go build -o flow_collect_server .
-fi
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o "$OUTPUT_FILE" .
 
 if [ $? -ne 0 ]; then
     echo "Error: Backend build failed."
@@ -73,20 +62,17 @@ echo "Backend compiled successfully."
 echo ""
 
 # ====================================================
-# Step 3: Move executable and print statistics
+# Step 3: Verify outputs and print statistics
 # ====================================================
 echo "[3/3] Finalizing build..."
 if [ ! -d "$DIST_DIR" ]; then
     echo "Error: Distribution directory '$DIST_DIR' does not exist."
     exit 1
 fi
-
-mv flow_collect_server "$DIST_DIR/"
-if [ $? -ne 0 ]; then
-    echo "Error: Failed to move the executable to $DIST_DIR"
+if [ ! -f "$OUTPUT_FILE" ]; then
+    echo "Error: Server binary '$OUTPUT_FILE' does not exist."
     exit 1
 fi
-OUTPUT_FILE="$DIST_DIR/flow_collect_server"
 
 # Calculate build duration
 END_TIME=$(date +%s)
@@ -107,7 +93,12 @@ echo ""
 echo "====================================================="
 echo "                BUILD SUCCESSFUL!                    "
 echo "====================================================="
-echo "Output Path : $OUTPUT_FILE"
+echo "Server Bin  : $OUTPUT_FILE"
+echo "Frontend    : $DIST_DIR"
 echo "Build Time  : ${DURATION} seconds"
 echo "File Hash   : $FILE_HASH"
+echo ""
+echo "Deploy Hints (Native Binary + systemd):"
+echo "  Backend   -> /opt/flow_collect_server/flow_server"
+echo "  Frontend  -> /var/www/dash/  (node-panel -> /var/www/dash/node-panel/)"
 echo "====================================================="

@@ -3,6 +3,7 @@
 # Node.js / 前端依赖
 smart_spend/node_modules/
 smart_spend/.vite/
+smart_spend/dist/
 node_modules/
 
 # Go 编译产物（server/client 目录）
@@ -16,6 +17,8 @@ node_modules/
 *.o
 *.a
 client/bin/
+client/flow_collect_client_*
+server/bin/
 server/flow_collect_server
 
 # Go workspace 文件（可选，看是否需要共享）
