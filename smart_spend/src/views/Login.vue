@@ -7,191 +7,231 @@ const router = useRouter()
 const username = ref('')
 const password = ref('')
 const errorMsg = ref('')
+const submitting = ref(false)
 
 const handleLogin = async () => {
-  // 清空之前的错误信息
+  if (submitting.value) return
   errorMsg.value = ''
 
+  if (!username.value.trim() || !password.value) {
+    errorMsg.value = '请输入账号和密码'
+    return
+  }
+
+  submitting.value = true
   try {
-    // 发起请求给 Go 后端
     const data = await apiPost('/api/auth', {
-      username: username.value,
-      password: password.value
+      username: username.value.trim(),
+      password: password.value,
     })
 
-    // 登录成功：保存 Token 到 localStorage
     localStorage.setItem('token', data.token)
-    // 跳转到首页
     router.push('/home')
   } catch (e: any) {
-    errorMsg.value = e.message || '网络连接失败，请检查后端服务'
+    errorMsg.value = e?.message?.includes('401')
+      ? '账号或密码错误，请检查 ServerSetting.ini 的 [dashboard] 配置'
+      : e?.message || '网络连接失败，请检查后端服务'
+  } finally {
+    submitting.value = false
   }
 }
 
-const handleForgetPassword = (e: Event) => {
-  e.preventDefault()
-  // 跳转到不存在的路径，触发404
+const handleForgetPassword = () => {
   router.push('/forgot-password-not-found')
 }
 
-const handleSignup = (e: Event) => {
-  e.preventDefault()
-  // 跳转到不存在的路径，触发404
+const handleSignup = () => {
   router.push('/signup-not-found')
 }
 </script>
 
 <template>
-  <!--ring div starts here-->
   <div class="login-container">
-  <div class="ring">
-    <i style="--clr:#00ff0a;"></i>
-    <i style="--clr:#ff0057;"></i>
-    <i style="--clr:#fffd44;"></i>
-    <div class="login">
-      <h2>Login</h2>
-      <div class="inputBx">
-        <!-- 绑定 v-model -->
-        <input type="text" placeholder="Username" v-model="username">
-      </div>
-      <div class="inputBx">
-        <input type="password" placeholder="Password" v-model="password">
-      </div>
-      <!-- 显示错误信息 -->
-      <div v-if="errorMsg" class="error-text">{{ errorMsg }}</div>
-      <div class="inputBx">
-        <!-- 绑定点击事件 -->
-        <input type="submit" value="Sign in" @click.prevent="handleLogin">
-      </div>
-      <div class="links">
-        <a href="#" @click.prevent="handleForgetPassword">Forget Password</a>
-        <a href="#" @click.prevent="handleSignup">Signup</a>
-      </div>
+    <div class="ring">
+      <i style="--clr: #38bdf8;"></i>
+      <i style="--clr: #6366f1;"></i>
+      <i style="--clr: #34d399;"></i>
+      <form class="login" @submit.prevent="handleLogin">
+        <h2>FlowCollect</h2>
+        <p class="subtitle">代理与审计一体化仪表盘</p>
+        <div class="inputBx">
+          <input
+            type="text"
+            placeholder="账号 (Username)"
+            autocomplete="username"
+            v-model="username"
+          />
+        </div>
+        <div class="inputBx">
+          <input
+            type="password"
+            placeholder="密码 (Password)"
+            autocomplete="current-password"
+            v-model="password"
+          />
+        </div>
+        <div v-if="errorMsg" class="error-text">{{ errorMsg }}</div>
+        <div class="inputBx">
+          <input
+            type="submit"
+            :value="submitting ? '登录中…' : '登 录'"
+            :disabled="submitting"
+          />
+        </div>
+        <div class="links">
+          <a href="#" @click.prevent="handleForgetPassword">忘记密码</a>
+          <a href="#" @click.prevent="handleSignup">注册</a>
+        </div>
+      </form>
     </div>
   </div>
-  </div>
-  <!--ring div ends here-->
 </template>
 
 <style scoped>
-@import url("https://fonts.googleapis.com/css2?family=Quicksand:wght@300&display=swap");
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-  font-family: "Quicksand", sans-serif;
-}
 .login-container {
   display: flex;
   justify-content: center;
   align-items: center;
   min-height: 100vh;
-  background: #000;
+  background: radial-gradient(circle at 20% 20%, #0f2152 0%, #060d24 55%, #020617 100%);
   width: 100%;
   overflow: hidden;
+  padding: 20px;
 }
+
 .ring {
   position: relative;
-  width: 500px;
-  height: 500px;
+  width: min(500px, 92vw);
+  height: min(500px, 92vw);
   display: flex;
   justify-content: center;
   align-items: center;
-  color: black;
 }
+
 .ring i {
   position: absolute;
   inset: 0;
-  border: 2px solid #fff;
-  transition: 0.5s;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  transition: 0.4s ease;
 }
+
 .ring i:nth-child(1) {
   border-radius: 38% 62% 63% 37% / 41% 44% 56% 59%;
-  animation: animate 6s linear infinite;
+  animation: animate 7s linear infinite;
 }
+
 .ring i:nth-child(2) {
-  border-radius: 41% 44% 56% 59%/38% 62% 63% 37%;
-  animation: animate 4s linear infinite;
+  border-radius: 41% 44% 56% 59% / 38% 62% 63% 37%;
+  animation: animate 5s linear infinite;
 }
+
 .ring i:nth-child(3) {
-  border-radius: 41% 44% 56% 59%/38% 62% 63% 37%;
+  border-radius: 41% 44% 56% 59% / 38% 62% 63% 37%;
   animation: animate2 10s linear infinite;
 }
+
 .ring:hover i {
-  border: 6px solid var(--clr);
-  filter: drop-shadow(0 0 20px var(--clr));
+  border: 4px solid var(--clr);
+  filter: drop-shadow(0 0 18px var(--clr));
 }
+
 @keyframes animate {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
 }
+
 @keyframes animate2 {
-  0% {
-    transform: rotate(360deg);
-  }
-  100% {
-    transform: rotate(0deg);
-  }
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
 }
+
 .login {
-  position: absolute;
-  width: 300px;
-  height: 100%;
+  position: relative;
+  z-index: 2;
+  width: min(300px, 76vw);
   display: flex;
   justify-content: center;
   align-items: center;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
 }
+
 .login h2 {
-  font-size: 2em;
-  color: #fff;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+  margin: 0;
 }
+
+.subtitle {
+  margin: -8px 0 6px;
+  font-size: 0.85rem;
+  color: #94a3b8;
+}
+
 .login .inputBx {
   position: relative;
   width: 100%;
 }
+
 .login .inputBx input {
-  position: relative;
   width: 100%;
-  padding: 12px 20px;
-  background: transparent;
-  border: 2px solid #fff;
-  border-radius: 40px;
-  font-size: 1.2em;
-  color: #fff;
-  box-shadow: none;
+  padding: 11px 18px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: 999px;
+  font-size: 0.95rem;
+  color: #f8fafc;
   outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.login .inputBx input[type="submit"] {
-  width: 100%;
-  background: #0078ff;
-  background: linear-gradient(45deg, #ff357a, #fff172);
+
+.login .inputBx input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+}
+
+.login .inputBx input[type='submit'] {
+  background: linear-gradient(135deg, #38bdf8, #6366f1);
   border: none;
+  font-weight: 600;
   cursor: pointer;
+  margin-top: 4px;
 }
+
+.login .inputBx input[type='submit']:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .login .inputBx input::placeholder {
-  color: rgba(255, 255, 255, 0.75);
+  color: rgba(203, 213, 225, 0.65);
 }
+
 .login .links {
-  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  padding: 0 12px;
+  font-size: 0.82rem;
 }
+
 .login .links a {
-  color: #fff;
+  color: #94a3b8;
   text-decoration: none;
+  transition: color 0.15s ease;
 }
+
+.login .links a:hover {
+  color: #f8fafc;
+}
+
 .error-text {
-  color: #ff0057;
-  font-size: 0.9rem;
+  color: #fb7185;
+  font-size: 0.82rem;
   text-align: center;
+  line-height: 1.4;
 }
 </style>

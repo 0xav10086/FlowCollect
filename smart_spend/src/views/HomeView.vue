@@ -1,155 +1,164 @@
 <template>
-  <div class="app-container" :class="{ 'light-mode': !isDark }">
-    <div class="app-main">
-      <MainHeader />
+  <div class="app-shell" :class="{ 'light-mode': !isDark }">
+    <div class="app-inner">
+      <MainHeader
+        :is-fake="isFake"
+        :main-sub-file="mainSubFile"
+        :last-updated="lastUpdated"
+        :loading="loading"
+        @refresh="fetchStats"
+      />
 
-      <!-- 图表区域 -->
-      <StatsOverview />
+      <StatsOverview :stats="stats" :is-fake="isFake" />
 
-      <!-- Line Chart (Left Big Column) -->
-      <LineChart />
+      <main class="dashboard-grid">
+        <section class="grid-main">
+          <LineChart />
+        </section>
 
-      <!-- Right Small Column -->
-      <div class="chart-container-wrapper small">
-        <!-- Flow Distribution Block -->
-        <FlowDistribution style="flex: 1; min-height: 0;" />
-
-        <!-- Equipment Status Block -->
-        <EquipmentStatus style="flex: 1; min-height: 0;" />
-      </div>
+        <aside class="grid-side">
+          <FlowDistribution :stats="stats" :is-fake="isFake" />
+          <EquipmentStatus :stats="stats" :is-fake="isFake" />
+        </aside>
+      </main>
     </div>
-    <button class="reset-layout-btn" @click="resetLayout" title="Reset Layout">
-      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather feather-refresh-cw"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-    </button>>
   </div>
 </template>
 
 <script setup lang="ts">
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useDark } from '@vueuse/core'
-// @ts-ignore Anime.js V4 类型定义缺失
-import { animate } from 'animejs'
-import LineChart from '@/views/LineChart.vue'
+import { apiFetch } from '@/utils/http'
 import MainHeader from '@/views/MainHeader.vue'
 import StatsOverview from '@/views/StatsOverview.vue'
+import LineChart from '@/views/LineChart.vue'
 import FlowDistribution from '@/views/FlowDistribution.vue'
 import EquipmentStatus from '@/views/EquipmentStatus.vue'
 
 const isDark = useDark()
+const stats = ref<any>(null)
+const isFake = ref(false)
+const mainSubFile = ref('PowerBy0xav10086')
+const lastUpdated = ref('')
+const loading = ref(false)
 
-const resetLayout = () => {
-  const containers = document.querySelectorAll('.chart-container')
-  containers.forEach((el) => {
-    animate(el as HTMLElement, {
-      x: 0,
-      y: 0,
-      easing: 'outElastic(1, .6)'
-    })
-  })
+let pollTimer: number | null = null
+
+const fetchStats = async () => {
+  if (loading.value) return
+  loading.value = true
+  try {
+    const data = await apiFetch('/api/stats')
+    stats.value = data
+    isFake.value = false
+    if (data?.main_sub_file) {
+      mainSubFile.value = String(data.main_sub_file)
+    }
+  } catch {
+    try {
+      const fakeData = await apiFetch('/api/fake/stats')
+      stats.value = fakeData
+      isFake.value = true
+    } catch (err) {
+      console.error('Failed to fetch dashboard stats:', err)
+    }
+  } finally {
+    lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    loading.value = false
+  }
 }
+
+onMounted(() => {
+  fetchStats()
+  pollTimer = window.setInterval(fetchStats, 10_000)
+})
+
+onUnmounted(() => {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
 </script>
 
 <style scoped>
-@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500&display=swap");
+.app-shell {
+  --bg-canvas: radial-gradient(circle at 15% 15%, #0f2152 0%, #07112e 45%, #04091b 100%);
+  --card-bg: rgba(13, 24, 54, 0.72);
+  --card-bg-hover: rgba(18, 33, 72, 0.84);
+  --card-border: rgba(148, 163, 184, 0.14);
+  --card-shadow: 0 12px 32px rgba(2, 6, 23, 0.4);
+  --surface-subtle: rgba(148, 163, 184, 0.08);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent: #38bdf8;
+  --accent-indigo: #6366f1;
+  --accent-emerald: #34d399;
+  --accent-amber: #fbbf24;
+  --accent-rose: #fb7185;
 
-.app-container {
-  /* Dark Mode Variables (Default) */
-  --app-bg-dark: #01081f;
-  --app-bg-light: #151c32;
-  --app-logo: #3d7eff;
-  --main-color: #fff;
-  --secondary-color: #5e6a81;
-  --list-item-hover: #0c1635;
-
+  min-height: 100vh;
   width: 100%;
-  height: 100vh;
-  display: flex;
-  position: relative;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+.app-shell.light-mode {
+  --bg-canvas: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 50%, #eef2ff 100%);
+  --card-bg: rgba(255, 255, 255, 0.86);
+  --card-bg-hover: rgba(255, 255, 255, 0.96);
+  --card-border: rgba(15, 23, 42, 0.08);
+  --card-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --surface-subtle: rgba(15, 23, 42, 0.05);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #0284c7;
+  --accent-indigo: #4f46e5;
+  --accent-emerald: #059669;
+  --accent-amber: #d97706;
+  --accent-rose: #e11d48;
+}
+
+.app-inner {
+  max-width: 1480px;
   margin: 0 auto;
-  font-family: "Poppins", sans-serif;
-  background-color: #050e2d;
-  overflow: hidden;
-  transition: all 0.3s ease;
-}
-
-/* Light Mode Variables */
-.app-container.light-mode {
-  --app-bg-dark: #f0f2f5;
-  --app-bg-light: #ffffff;
-  --app-logo: #3d7eff;
-  --main-color: #1f2937;
-  --secondary-color: #6b7280;
-  --list-item-hover: #e5e7eb;
-  background-color: #f3f4f6;
-}
-
-.app-main {
-  flex: 1;
-  height: 100%;
-  overflow-y: auto;
-  overflow-x: hidden;
-  background-color: var(--app-bg-light);
-  padding: 24px;
-  background: radial-gradient(circle, #051340 1%, #040f32 100%);
-  
-  /* Hide Scrollbar */
-  scrollbar-width: none; /* Firefox */
-  -ms-overflow-style: none;  /* IE 10+ */
-}
-
-.app-main::-webkit-scrollbar {
-  display: none; /* Chrome/Safari */
-}
-
-.app-container.light-mode .app-main {
-  background: var(--app-bg-light);
-}
-
-.reset-layout-btn {
-  position: absolute;
-  bottom: 32px;
-  right: 32px;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background-color: var(--app-logo);
-  color: #fff;
-  border: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  cursor: pointer;
-  transition: transform 0.2s, background-color 0.2s;
-  z-index: 2000;
-}
-
-.reset-layout-btn:hover {
-  transform: scale(1.1) rotate(180deg);
-  background-color: #2c6ae4;
-}
-
-.chart-row {
-  display: flex;
-  justify-content: space-between;
-  margin: 0 -8px;
-}
-
-.chart-container-wrapper.small {
-  position: fixed;
-  top: 18%;
-  right: 1%;
-  width: 27%;
-  bottom: 1%;
-  z-index: 10;
+  padding: 20px 24px 32px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
-/* Responsive */
-@media screen and (max-width: 1180px) {
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(360px, 1fr);
+  gap: 20px;
+  align-items: start;
 }
 
-@media screen and (max-width: 650px) {
+.grid-main {
+  min-width: 0;
+}
+
+.grid-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+@media (max-width: 1120px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .app-inner {
+    padding: 14px 14px 24px;
+    gap: 14px;
+  }
 }
 </style>

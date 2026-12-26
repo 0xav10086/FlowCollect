@@ -1,316 +1,262 @@
 <template>
-  <div class="chart-container" ref="containerRef">
-    <div class="chart-container-header">
-      <h2 :title="isFake ? '默认是接收真实的下行数据，但是现在好像出现了一些问题，所以切换到测试数据，虽然没什么用，但至少在动:)' : 'This is showing how nodes are used'">
-        Flow Distribution{{ isFake ? '( FAKE! )' : '' }}
-      </h2>
-      <div class="header-info">
-        <span class="total-badge" v-if="historyTraffic">Now/Total: {{ currentTraffic }} / {{ historyTraffic }}</span>
+  <div class="panel-card">
+    <div class="panel-header">
+      <div>
+        <h2>节点流量分布</h2>
+        <span class="panel-subtitle">{{ isFake ? '演示数据' : '今日真实累计' }}</span>
       </div>
+      <span class="total-badge tabular-nums">{{ totalFormatted }}</span>
     </div>
-    
-    <!-- 堆叠进度条 -->
-    <div class="acquisitions-bar">
-      <span 
-        v-for="(item, index) in distribution" 
-        :key="index"
-        class="bar-progress"
-        :style="{ width: item.percentage + '%', backgroundColor: item.color }"
-        :title="`${item.name}: ${item.displayString}\nFormat: Current / History (Cur% / Hist%)`"
+
+    <div class="stack-bar" v-if="items.length > 0">
+      <span
+        v-for="item in items"
+        :key="item.name"
+        class="stack-seg"
+        :style="{ width: item.percent + '%', backgroundColor: item.color }"
+        :title="`${item.name}: ${item.formatted} (${item.percent}%)`"
       ></span>
     </div>
 
-    <!-- 图例列表 -->
-    <div class="legend-list" :class="{ 'scrollable': distribution.length >= 10 }" :style="{ '--item-count': distribution.length }">
-      <div class="progress-bar-info" v-for="(item, index) in distribution" :key="index">
-        <span class="progress-color" :style="{ backgroundColor: item.color }"></span>
-        <span class="progress-type" :title="item.name">{{ item.name }}</span>
-        <span 
-          class="progress-amount" 
-          title="Format: Current / History (Cur% / Hist%)"
-        >{{ item.displayString }}</span>
+    <div v-if="items.length > 0" class="node-list">
+      <div v-for="item in items" :key="item.name" class="node-row">
+        <span class="node-dot" :style="{ backgroundColor: item.color }"></span>
+        <span class="node-name" :title="item.name">{{ item.name }}</span>
+        <span class="node-tag" :class="item.isDirect ? 'direct' : 'proxy'">
+          {{ item.isDirect ? '直连' : '代理' }}
+        </span>
+        <span class="node-val tabular-nums">{{ item.formatted }}</span>
+        <span class="node-pct tabular-nums">{{ item.percent }}%</span>
       </div>
     </div>
+    <div v-else class="empty-state">今日暂无节点流量记录</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { apiFetch } from '@/utils/http'
+import { computed, watch } from 'vue'
 
-interface NodeDist {
-  name: string
-  value: number
-  formattedValue: string
-  percentage: number
-  historyPercentage: number
-  color: string
-  displayString: string
+const props = defineProps<{
+  stats: any
+  isFake?: boolean
+}>()
+
+const PALETTE = [
+  '#38bdf8',
+  '#818cf8',
+  '#34d399',
+  '#fbbf24',
+  '#f472b6',
+  '#fb923c',
+  '#22d3ee',
+  '#a78bfa',
+  '#4ade80',
+  '#f87171',
+]
+
+const hashColor = (name: string) => {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0
+  }
+  return PALETTE[hash % PALETTE.length]
 }
-
-const containerRef = ref<HTMLElement | null>(null)
-const distribution = ref<NodeDist[]>([])
-const currentTraffic = ref('')
-const historyTraffic = ref('')
-const isFake = ref(false)
-// 本地持久化状态
-const nodeColors = ref<Record<string, string>>({})
-const nodeHistory = ref<Record<string, number>>({})
-
-let pollTimer: number | null = null
 
 const formatBytes = (bytes: number) => {
-  if (bytes === 0) return '0 B'
+  if (!bytes || bytes <= 0) return '0 B'
   const k = 1024
   const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)))
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`
 }
 
-// 生成随机高亮颜色 (HSL)
-const getRandomColor = () => {
-  const h = Math.floor(Math.random() * 360)
-  return `hsl(${h}, 70%, 60%)` // 饱和度70%，亮度60%，确保在暗色背景下清晰可见
+const isDirectName = (name: string) => {
+  const lower = name.toLowerCase()
+  return lower === 'direct' || lower === 'ua3f'
 }
 
-// 获取或生成节点颜色
-const getNodeColor = (name: string) => {
-  if (!nodeColors.value[name]) {
-    nodeColors.value[name] = getRandomColor()
-    localStorage.setItem('flow_node_colors', JSON.stringify(nodeColors.value))
+const rawRows = computed(() => {
+  const data = props.stats
+  if (!data) return []
+
+  if (Array.isArray(data.node_stats)) {
+    return data.node_stats.map((item: any) => ({
+      name: String(item.node_name || 'UNKNOWN'),
+      value: Number(item.total || 0),
+    }))
   }
-  return nodeColors.value[name]
-}
 
-// 加载本地存储
-const loadLocalStorage = () => {
-  const storedColors = localStorage.getItem('flow_node_colors')
-  if (storedColors) nodeColors.value = JSON.parse(storedColors)
+  if (Array.isArray(data.node_distribution)) {
+    return data.node_distribution.map((item: any) => ({
+      name: String(item.name || 'UNKNOWN'),
+      value: Number(item.up_value || 0) + Number(item.down_value || 0),
+    }))
+  }
 
-  const storedHistory = localStorage.getItem('flow_node_history')
-  if (storedHistory) nodeHistory.value = JSON.parse(storedHistory)
-}
+  return []
+})
 
-const fetchData = async () => {
-  try {
-    let rawDist: any[] = []
-    let fetchSuccess = false
+const totalBytes = computed(() => rawRows.value.reduce((acc, r) => acc + r.value, 0))
+const totalFormatted = computed(() => formatBytes(totalBytes.value))
 
-    // 1. Try Real API
+const items = computed(() => {
+  const total = totalBytes.value
+  return rawRows.value
+    .slice()
+    .sort((a, b) => b.value - a.value)
+    .map((row) => ({
+      name: row.name,
+      value: row.value,
+      formatted: formatBytes(row.value),
+      percent: total > 0 ? Math.round((row.value / total) * 100) : 0,
+      color: hashColor(row.name),
+      isDirect: isDirectName(row.name),
+    }))
+})
+
+watch(
+  items,
+  (list) => {
+    const colorMap: Record<string, string> = {}
+    for (const item of list) {
+      colorMap[item.name] = item.color
+    }
     try {
-      const data = await apiFetch('/api/stats')
-      if (data.node_stats && data.node_stats.length > 0) {
-        rawDist = data.node_stats.map((item: any) => ({
-          name: item.node_name,
-          down_value: item.total // Map total to down_value for compatibility
-        }))
-        isFake.value = false
-        fetchSuccess = true
-      }
-    } catch (e) {
-      // Ignore error, fallback to fake
+      localStorage.setItem('flow_node_colors', JSON.stringify(colorMap))
+    } catch {
+      // ignore storage errors
     }
-
-    // 2. Fallback to Fake API
-    if (!fetchSuccess) {
-      const data = await apiFetch('/api/fake/stats')
-      rawDist = data.node_distribution || []
-      isFake.value = true
-    }
-    
-    // 调试信息输出
-    const nowStr = new Date().toLocaleTimeString()
-    console.group(`[${nowStr}] FlowDistribution Update`)
-    console.log('Raw Data:', rawDist)
-
-    // 1. 更新历史数据 & 计算总流量
-    let currentTotal = 0
-    let historyTotal = 0
-
-    rawDist.forEach((item: any) => {
-      currentTotal += item.down_value
-      // 累加历史数据
-      if (!nodeHistory.value[item.name]) nodeHistory.value[item.name] = 0
-      nodeHistory.value[item.name] += item.down_value
-    })
-
-    // 计算所有节点的历史总和
-    historyTotal = Object.values(nodeHistory.value).reduce((a, b) => a + b, 0)
-
-    // 保存历史数据到本地
-    localStorage.setItem('flow_node_history', JSON.stringify(nodeHistory.value))
-
-    currentTraffic.value = formatBytes(currentTotal)
-    historyTraffic.value = formatBytes(historyTotal)
-    
-    // 2. 映射数据并计算百分比
-    distribution.value = rawDist.map((item: any) => {
-      const currentPct = currentTotal > 0 ? Math.round((item.down_value / currentTotal) * 100) : 0
-      const histVal = nodeHistory.value[item.name] || 0
-      const histPct = historyTotal > 0 ? Math.round((histVal / historyTotal) * 100) : 0
-      
-      return {
-        name: item.name,
-        value: item.down_value,
-        formattedValue: formatBytes(item.down_value),
-        percentage: currentPct,
-        historyPercentage: histPct,
-        color: getNodeColor(item.name),
-        // 格式: data/data(percent/percent)
-        displayString: `${formatBytes(item.down_value)}/${formatBytes(histVal)} (${currentPct}%/${histPct}%)`
-      }
-    }).sort((a: NodeDist, b: NodeDist) => b.value - a.value) // 按流量大小排序
-
-    console.log('Processed Distribution:', distribution.value)
-    console.groupEnd()
-  } catch (e) {
-    console.error('Failed to fetch distribution:', e)
-  }
-}
-
-const startPolling = () => {
-  // Poll every 3 seconds to match chart updates roughly
-  pollTimer = window.setInterval(fetchData, 5000)
-}
-
-const stopPolling = () => {
-  if (pollTimer) clearInterval(pollTimer)
-}
-
-onMounted(() => {
-  loadLocalStorage()
-  fetchData()
-  startPolling()
-})
-
-onUnmounted(() => {
-  stopPolling()
-})
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped>
-.chart-container {
-  width: 100%;
-  height: 100%;
+.panel-card {
+  border-radius: 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: blur(14px);
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
-  background-color: var(--app-bg-dark);
-  padding: 16px;
+  gap: 14px;
 }
 
-.chart-container-header {
+.panel-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  width: 100%;
-  margin-bottom: 12px;
+  align-items: flex-start;
+  gap: 10px;
 }
 
-.chart-container-header h2 {
+.panel-header h2 {
   margin: 0;
-  color: var(--main-color);
-  line-height: 16px;
-  opacity: 0.8;
-  font-size: 20px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
 }
 
-.header-info {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+.panel-subtitle {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .total-badge {
-  color: var(--main-color);
+  font-size: 12px;
   font-weight: 600;
-  opacity: 0.7;
-  font-size: 16px;
+  color: var(--accent);
+  background: var(--surface-subtle);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
-.acquisitions-bar {
-  width: 100%;
-  height: 4px;
-  border-radius: 4px;
-  margin-top: 16px;
-  margin-bottom: 8px;
+.stack-bar {
   display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-subtle);
 }
 
-.bar-progress {
-  height: 4px;
-  display: inline-block;
-  transition: width 0.5s ease;
+.stack-seg {
+  height: 100%;
+  transition: width 0.4s ease;
 }
 
-.legend-list {
-  flex: 1;
-  margin-top: 8px;
+.node-list {
   display: flex;
   flex-direction: column;
-}
-
-/* Case 1: < 10 items (Not scrollable, distribute evenly) */
-.legend-list:not(.scrollable) {
-  overflow-y: hidden;
-}
-
-.legend-list:not(.scrollable) .progress-bar-info {
-  flex: 1; /* 均匀分布撑满高度 */
-}
-
-.legend-list:not(.scrollable) .progress-type,
-.legend-list:not(.scrollable) .progress-amount {
-  font-size: 14px; /* Fallback */
-  font-size: clamp(14px, calc(24px - (var(--item-count, 1) * 0.8px)), 22px);
-  line-height: 1.4;
-}
-
-.legend-list:not(.scrollable) .progress-color {
-  width: 10px; /* Fallback */
-  width: clamp(10px, calc(18px - (var(--item-count, 1) * 0.6px)), 16px);
-  height: 10px; /* Fallback */
-  height: clamp(10px, calc(18px - (var(--item-count, 1) * 0.6px)), 16px);
-}
-
-/* Case 2: >= 10 items (Scrollable, 10 items per view) */
-.legend-list.scrollable {
-  display: block; /* 切换为 block 以支持滚动溢出计算 */
+  gap: 9px;
+  max-height: 220px;
   overflow-y: auto;
-  scrollbar-width: thin; /* Firefox */
+  padding-right: 4px;
 }
 
-.legend-list.scrollable .progress-bar-info {
-  height: 10%; /* 100% / 10 = 10%，刚好显示10个 */
-  min-height: 20px; /* 防止过小 */
-}
-
-.progress-bar-info {
+.node-row {
   display: flex;
   align-items: center;
-  width: 100%;
+  gap: 8px;
+  font-size: 13px;
 }
 
-.progress-color {
+.node-dot {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  margin-right: 8px;
   flex-shrink: 0;
 }
 
-.progress-type {
-  color: var(--secondary-color);
-  font-size: 12px;
-  line-height: 16px;
+.node-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-right: 8px;
 }
 
-.progress-amount {
-  color: var(--secondary-color);
+.node-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.node-tag.proxy {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+
+.node-tag.direct {
+  background: rgba(251, 191, 36, 0.16);
+  color: var(--accent-amber);
+}
+
+.node-val {
+  color: var(--text-secondary);
   font-size: 12px;
-  line-height: 16px;
-  margin-left: auto;
+  white-space: nowrap;
+}
+
+.node-pct {
+  color: var(--text-muted);
+  font-size: 11px;
+  width: 34px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.empty-state {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 18px 0;
 }
 </style>

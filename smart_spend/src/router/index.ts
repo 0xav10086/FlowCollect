@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { buildApiUrl } from '@/utils/http'
 
 // 定义路由元信息类型
 declare module 'vue-router' {
@@ -65,10 +66,39 @@ router.beforeEach(async (to, from) => {
     }
 })
 
-// 验证token的函数（示例）
+const TOKEN_VERIFY_TTL_MS = 60_000
+let verifiedToken = ''
+let verifiedAt = 0
+
+// 通过受保护接口校验 Token 有效性（内存短缓存 60s，避免切换路由高频请求）
 async function verifyToken(token: string): Promise<boolean> {
-    // 这里实现token验证逻辑
-    return true
+    if (!token) {
+        verifiedToken = ''
+        verifiedAt = 0
+        return false
+    }
+    if (token === verifiedToken && Date.now() - verifiedAt < TOKEN_VERIFY_TTL_MS) {
+        return true
+    }
+    try {
+        const res = await fetch(buildApiUrl('/api/devices'), {
+            headers: {
+                Authorization: `Bearer ${token}`
+            }
+        })
+        if (res.ok) {
+            verifiedToken = token
+            verifiedAt = Date.now()
+            return true
+        }
+        verifiedToken = ''
+        verifiedAt = 0
+        return false
+    } catch {
+        verifiedToken = ''
+        verifiedAt = 0
+        return false
+    }
 }
 
 export default router
