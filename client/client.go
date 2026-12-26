@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -25,9 +26,10 @@ import (
 
 // FlowCollectExtension 自定义顶层扩展字段
 type FlowCollectExtension struct {
-	RemoteServer string `yaml:"remote-server"`
-	RemoteToken  string `yaml:"remote-token"`
-	DeviceID     string `yaml:"device-id"`
+	RemoteServer       string `yaml:"remote-server"`
+	RemoteToken        string `yaml:"remote-token"`
+	DeviceID           string `yaml:"device-id"`
+	InsecureSkipVerify bool   `yaml:"insecure-skip-verify"`
 }
 
 // ClashConfig 仅解析 FlowCollect 需要的字段，其余忽略
@@ -40,24 +42,27 @@ type ClashConfig struct {
 // ── 运行时配置（已转换） ──
 
 type Config struct {
-	MihomoAPIAddr string
-	MihomoSecret  string
-	RemoteServer  string
-	RemoteToken   string
-	DeviceID      string
-	LocalLogFile  string
+	MihomoAPIAddr      string
+	MihomoSecret       string
+	RemoteServer       string
+	RemoteToken        string
+	DeviceID           string
+	LocalLogFile       string
+	InsecureSkipVerify bool
 }
 
 // ── 全局变量 ──
 
 var (
-	conf           Config
-	confLock       sync.RWMutex
-	lastStats      = make(map[string]Conn)
-	configPath     string
-	reportChan     = make(chan ReportData, 100)
-	mihomoClient   *http.Client // cached HTTP client for Mihomo API
-	mihomoAPIAddr  string       // resolved Mihomo API base URL
+	conf                Config
+	confLock            sync.RWMutex
+	lastStats           = make(map[string]Conn)
+	configPath          string
+	reportChan          = make(chan ReportData, 100)
+	mihomoClientLock    sync.Mutex
+	mihomoClient        *http.Client // cached HTTP client for Mihomo API
+	mihomoAPIAddr       string       // resolved Mihomo API base URL
+	lastSelfConfigWrite atomic.Int64 // UnixNano of last writeBackDeviceID write
 )
 
 // resolveMihomoAPI 将 Clash 的 external-controller 转换为可用的 HTTP URL
@@ -76,13 +81,25 @@ func resolveMihomoAPI(controller string) string {
 	return "http://" + addr
 }
 
+// resetMihomoClient 清空缓存的 Mihomo API 客户端，下次请求时重新探测
+func resetMihomoClient() {
+	mihomoClientLock.Lock()
+	mihomoClient = nil
+	mihomoAPIAddr = ""
+	mihomoClientLock.Unlock()
+}
+
 // resolveMihomoClient 创建一个支持 HTTP + IPC 的 Mihomo API 客户端。
 // 优先尝试 HTTP 连接，失败后回退到 IPC（Windows 命名管道 / Unix Socket）。
 // 成功后缓存结果；都失败时不缓存，下次调用会重试。
 func resolveMihomoClient(httpURL string) (*http.Client, string) {
+	mihomoClientLock.Lock()
 	if mihomoClient != nil {
-		return mihomoClient, mihomoAPIAddr
+		c, addr := mihomoClient, mihomoAPIAddr
+		mihomoClientLock.Unlock()
+		return c, addr
 	}
+	mihomoClientLock.Unlock()
 
 	// 1. 尝试 HTTP
 	if httpURL != "" {
@@ -91,8 +108,10 @@ func resolveMihomoClient(httpURL string) (*http.Client, string) {
 		if err == nil {
 			resp.Body.Close()
 			fmt.Printf("[API] Mihomo HTTP API 可用: %s\n", httpURL)
+			mihomoClientLock.Lock()
 			mihomoClient = client
 			mihomoAPIAddr = httpURL
+			mihomoClientLock.Unlock()
 			return client, httpURL
 		}
 		fmt.Printf("[API] HTTP API 不可用: %v，尝试 IPC...\n", err)
@@ -107,14 +126,16 @@ func resolveMihomoClient(httpURL string) (*http.Client, string) {
 		if err == nil {
 			resp.Body.Close()
 			fmt.Printf("[API] Mihomo IPC 可用: %s\n", ipcPath)
+			mihomoClientLock.Lock()
 			mihomoClient = client
 			mihomoAPIAddr = "http://localhost"
+			mihomoClientLock.Unlock()
 			return client, "http://localhost"
 		}
 		fmt.Printf("[API] IPC 不可用: %v\n", err)
 	}
 
-	// 3. 都可用，不缓存，下次调用重试
+	// 3. 都不可用，不缓存，下次调用重试
 	fmt.Println("[API] 警告: Mihomo API 不可达，等待重试...")
 	client := &http.Client{Timeout: 5 * time.Second}
 	return client, httpURL
@@ -136,16 +157,16 @@ func loadConfig() error {
 	defer confLock.Unlock()
 
 	// 配置变更时重置缓存的 Mihomo 客户端，下次请求时重新探测
-	mihomoClient = nil
-	mihomoAPIAddr = ""
+	resetMihomoClient()
 
 	conf = Config{
-		MihomoAPIAddr: resolveMihomoAPI(cc.ExternalController),
-		MihomoSecret:  cc.Secret,
-		RemoteServer:  cc.FlowCollect.RemoteServer,
-		RemoteToken:   cc.FlowCollect.RemoteToken,
-		DeviceID:      cc.FlowCollect.DeviceID,
-		LocalLogFile:  "node_traffic_stats.json",
+		MihomoAPIAddr:      resolveMihomoAPI(cc.ExternalController),
+		MihomoSecret:       cc.Secret,
+		RemoteServer:       cc.FlowCollect.RemoteServer,
+		RemoteToken:        cc.FlowCollect.RemoteToken,
+		DeviceID:           cc.FlowCollect.DeviceID,
+		LocalLogFile:       "node_traffic_stats.json",
+		InsecureSkipVerify: cc.FlowCollect.InsecureSkipVerify,
 	}
 
 	// 兜底：如果 x-flow-collect 未配置，使用默认值
@@ -167,41 +188,87 @@ func loadConfig() error {
 	return nil
 }
 
-// writeBackDeviceID 将检测到的设备名写回配置文件的 x-flow-collect.device-id 字段
+// writeBackDeviceID 将检测到的设备名写回配置文件顶层 x-flow-collect 段的 device-id 字段。
+// 若段内已有 device-id 则原地替换，否则以子键缩进插入；无 x-flow-collect 段时不修改文件。
 func writeBackDeviceID(path, deviceID string) {
+	info, statErr := os.Stat(path)
+	perm := os.FileMode(0644)
+	if statErr == nil {
+		perm = info.Mode().Perm()
+	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
 
-	content := string(data)
-	// 查找 "device-id:" 行并替换值
-	lines := strings.Split(content, "\n")
-	modified := false
+	lines := strings.Split(string(data), "\n")
+	sectionStart := -1
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		// 仅匹配顶层（零缩进）x-flow-collect: 键
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' && strings.HasPrefix(trimmed, "x-flow-collect:") {
+			sectionStart = i
+			break
+		}
+	}
+	if sectionStart == -1 {
+		return
+	}
+
+	sectionEnd := len(lines)
+	childIndent := "  "
+	foundIndent := false
+	deviceIDIdx := -1
+
+	for i := sectionStart + 1; i < len(lines); i++ {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		// 遇到下一个零缩进顶层键时结束 x-flow-collect 块
+		if line[0] != ' ' && line[0] != '\t' {
+			sectionEnd = i
+			break
+		}
+		if !foundIndent {
+			childIndent = line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			foundIndent = true
+		}
 		if strings.HasPrefix(trimmed, "device-id:") {
-			// 提取缩进
-			indent := line[:len(line)-len(trimmed)]
-			lines[i] = indent + "device-id: \"" + deviceID + "\""
-			modified = true
+			deviceIDIdx = i
 			break
 		}
 	}
 
-	if !modified {
-		return
+	newLine := childIndent + "device-id: \"" + deviceID + "\""
+	if deviceIDIdx >= 0 {
+		indent := lines[deviceIDIdx][:len(lines[deviceIDIdx])-len(strings.TrimLeft(lines[deviceIDIdx], " \t"))]
+		lines[deviceIDIdx] = indent + "device-id: \"" + deviceID + "\""
+	} else {
+		// 插入在块尾最后一个非空/非注释子键之后（即 sectionEnd 之前，保持与后续顶层段的空行）
+		insertAt := sectionEnd
+		for insertAt > sectionStart+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+			insertAt--
+		}
+		updated := make([]string, 0, len(lines)+1)
+		updated = append(updated, lines[:insertAt]...)
+		updated = append(updated, newLine)
+		updated = append(updated, lines[insertAt:]...)
+		lines = updated
 	}
 
 	output := strings.Join(lines, "\n")
-	if err := os.WriteFile(path, []byte(output), 0644); err != nil {
+	lastSelfConfigWrite.Store(time.Now().UnixNano())
+	if err := os.WriteFile(path, []byte(output), perm); err != nil {
 		fmt.Printf("[Config] 写回 device-id 失败: %v\n", err)
 		return
 	}
 	fmt.Printf("[Config] 已将 device-id 写回配置文件: %s\n", deviceID)
 }
 
-// watchConfig 监控配置文件变化并热重载
+// watchConfig 监控配置文件变化并热重载（忽略自身写回并防抖 200ms）
 func watchConfig() {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -223,6 +290,8 @@ func watchConfig() {
 		}()
 	}
 
+	var debounceTimer *time.Timer
+
 	for {
 		select {
 		case event, ok := <-watcher.Events:
@@ -230,7 +299,16 @@ func watchConfig() {
 				return
 			}
 			if event.Op&fsnotify.Write == fsnotify.Write {
-				loadConfig()
+				lastWrite := lastSelfConfigWrite.Load()
+				if lastWrite > 0 && time.Since(time.Unix(0, lastWrite)) < 500*time.Millisecond {
+					continue
+				}
+				if debounceTimer != nil {
+					debounceTimer.Stop()
+				}
+				debounceTimer = time.AfterFunc(200*time.Millisecond, func() {
+					loadConfig()
+				})
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
@@ -339,14 +417,14 @@ func fetchAndProcess(silent bool) {
 	confLock.RUnlock()
 
 	// 获取支持 HTTP + IPC 的客户端
-	httpURL := resolveMihomoAPI(currConf.MihomoAPIAddr)
-	client, apiAddr := resolveMihomoClient(httpURL)
+	client, apiAddr := resolveMihomoClient(currConf.MihomoAPIAddr)
 
 	req, _ := http.NewRequest("GET", apiAddr+"/connections", nil)
 	req.Header.Set("Authorization", "Bearer "+currConf.MihomoSecret)
 
 	resp, err := client.Do(req)
 	if err != nil {
+		resetMihomoClient()
 		if !silent {
 			fmt.Println("API 访问失败:", err)
 		}
@@ -483,8 +561,10 @@ func websocketManager() {
 
 		headers := http.Header{}
 		headers.Set("Authorization", "Bearer "+currConf.RemoteToken)
-		dialer := websocket.DefaultDialer
-		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		dialer := *websocket.DefaultDialer
+		if currConf.InsecureSkipVerify {
+			dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		}
 
 		fmt.Printf("[WebSocket] 正在连接到 %s...\n", wsURL)
 		wsConn, _, err = dialer.Dial(wsURL, headers)
