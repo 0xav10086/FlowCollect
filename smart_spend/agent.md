@@ -5,9 +5,16 @@
 
 ## 1. 前端架构总览
 
-`smart_spend` 是纯粹的 Vue 3 前端工程。其 `dist/` 目录只允许存放 HTML/CSS/JS 等前端静态资源，绝不允许污染任何跨平台二进制可执行文件。
+`smart_spend` 是纯粹的 Vue 3 + Vite + ECharts 前端工程。其 `dist/` 目录只允许存放 HTML/CSS/JS/SVG 等前端静态资源，绝不允许污染任何跨平台二进制可执行文件（`.gitignore` 已忽略 `smart_spend/dist/`）。
 
-### 1.1 前端整合：MetaCubeX/metacubexd `[x] 已完成`
+### 1.1 仪表盘重构 `[x] 已完成`
+
+- 采用 ECharts + CSS Grid 响应式布局重构 `HomeView.vue`、`MainHeader.vue`、`StatsOverview.vue`、`ChartContainer.vue`、`LineChart.vue`（接入 `/api/history` 的 `1h`/`24h`/`7d` 趋势图）、`FlowDistribution.vue`、`EquipmentStatus.vue`、`Login.vue`。
+- `EquipmentStatus.vue` 展示真实在线状态点（`is_online`），正确归类 `DIRECT`/`Direct`/`ua3f` 流量，移除旧版 `localStorage` 数据膨胀逻辑。
+- `router/index.ts` 接入真实 `verifyToken` 鉴权校验。
+- 统一网页与应用图标为 `public/favicon.svg`（蓝紫渐变流量波形图标）。
+
+### 1.2 前端整合：`0xav10086/metacubexd` `[x] 已完成`
 
 - **目标**：将 metacubexd 的能力融入 FlowCollect 现有的 Vue 3 仪表盘中。
 - **集成位置**：`EquipmentStatus.vue`。
@@ -31,9 +38,10 @@
 | `endpoint.ts` | 临时端点机制，支持动态切换后端地址 |
 | Nuxt SPA 构建 | 确保 SSG/SSR 不影响 iframe 嵌入的正确性 |
 
-### 2.3 Gin StaticFS 托管
+### 2.3 静态资源托管（Caddy v2 / Release 包）
 
-前端构建产物通过服务端 Gin 的 `StaticFS` 托管，metacubexd 面板产物位于 `web/node-panel/` 子目录。
+- **ECS 生产环境**：`smart_spend/dist/` 部署至 `/var/www/dash/`，`metacubexd` 产物部署至 `/var/www/dash/node-panel/`，由 **Caddy v2** 统一托管静态资源并将 `/health`、`/api/*`、`/ws`、`/sub`、`/templates/*` 反代至 Go 服务端（更新 `smart_spend` 时必须保留 `/var/www/dash/node-panel/`）。
+- **Release 分发包**：`flow_collect.tgz` 中同样保持 `web/` + `web/node-panel/` 目录结构，供无容器场景使用。
 
 ---
 

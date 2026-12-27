@@ -13,12 +13,12 @@
 
 FlowCollect 正在从一个被动的分布式流量审计系统升级为深度集成的代理与审计一体化平台。
 
-**核心理念**：客户端采用 **旁路注入（Sidecar）** 上报模式，服务端采用 **工作区目录** 打包部署。
+**核心理念**：客户端采用 **旁路注入（Sidecar）** 上报模式，服务端采用 **Docker Compose 工作区挂载** 部署（兼容 Release `.tgz` 分发）。
 
 ### 数据流向
 
 ```
-Client (Sidecar) ──▶ CF 隧道 ──▶ Server (Go + Gin) ──▶ Frontend (Vue 3 SPA)
+Client (Sidecar) ──▶ HTTPS / WSS (Caddy 反代 / 可选 CF 隧道) ──▶ Server (Go + Gin) ──▶ Frontend (Vue 3 SPA)
 ```
 
 ### 工作区目录职责边界
@@ -55,9 +55,9 @@ Agent 在修改任何关键文件后，必须输出测试方案，等待人类�
 
 | 子系统 | 法典路径 | 涵盖内容 |
 |--------|----------|----------|
-| **客户端**（Android / 桌面） | `client/agent.md` | box_for_magisk 集成、clash-verge-rev 集成、交叉编译、Sidecar 进程共管、端到端测试 |
-| **服务端**（Go + Gin） | `server/agent.md` | 工作区目录部署、Gin 配置、CORS WebSocket 放行、TrustedPlatform 真实 IP、动态配置覆盖（ReadMainSubConfig） |
-| **前端**（Vue 3 SPA） | `smart_spend/agent.md` | metacubexd iframe 嵌入、环境变量规范、安全约束 |
+| **客户端**（Android / 桌面） | `client/agent.md` | `mihomo_box` 集成（替代已归档的 `box_for_magisk`）、`clash-verge-rev` 集成、纯 Go Android DNS / 代理回退、Sidecar 进程共管、端到端测试 |
+| **服务端**（Go + Gin） | `server/agent.md` | Docker Compose + Caddy 反代部署、Gin 路由（`/api/history`、`/health`）、CORS WebSocket 放行、`/ws` Bearer Header 鉴权、`[dashboard]` 鉴权、分设备 `templates/devices/` 订阅分发 |
+| **前端**（Vue 3 SPA） | `smart_spend/agent.md` | Vue 3 + ECharts 仪表盘、`metacubexd` iframe 嵌入、Caddy 静态托管、环境变量规范、安全约束 |
 
 ---
 

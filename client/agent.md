@@ -1,100 +1,76 @@
 # FlowCollect 客户端子系统法典
 
 > **Agent 读取指令**：接管客户端相关任务前，必须先阅读本文件。
-> 本文档定义了 Android 端（box_for_magisk）和桌面端（clash-verge-rev）的集成架构与实施细节。
+> 本文档定义了 Android 端（`mihomo_box`，替代已归档的 `box_for_magisk`）和桌面端（`clash-verge-rev`）的集成架构与实施细节。
 
 ## 1. 客户端架构总览
 
 客户端以 **Sidecar（旁路守护进程）** 模式存在，不是独立给用户双击运行的带界面软件。
-它是被集成到魔改版的宿主客户端（桌面的 clash-verge-rev、Android 的 box_for_magisk）中。
+它是被集成到魔改版的宿主客户端（桌面的 `clash-verge-rev`、Android 的 `mihomo_box`）中。
 宿主程序在拉起核心（如 Mihomo）时，会在后台静默拉起这个 Sidecar 进程，共同完成代理与数据上报。
 
-### 1.1 Android 客户端架构：taamarin/box_for_magisk `[x] Step 1-5 完成`
+### 1.1 Android 客户端架构：`0xav10086/mihomo_box` `[x] 集成并实机 E2E 通过`
 
+- **仓库演进**：原 `0xav10086/box_for_magisk` 已归档停用，现基于 `jieluojun/mihomo_box` 维护 `0xav10086/mihomo_box`。
 - **目标**：实现底层的透明代理与无感上报。
-- **集成思路**：在 Magisk/KernelSU 模块的启动脚本中，拉起 Clash Meta 代理内核的同时，拉起 FlowCollect 的审计上报进程（Go 编译的二进制文件）。两者需实现进程级共存。
+- **集成思路**：在 KernelSU/Magisk 模块 `scripts/mihomo.sh` 启动/停止 Mihomo 代理内核时，同步启停 FlowCollect Sidecar（`root:net_admin` / `0:3005` 旁路身份），失败绝不阻断代理核心。
 
-### 1.2 桌面客户端架构：clash-verge-rev/clash-verge-rev `[ ] 待执行`
+### 1.2 桌面客户端架构：`0xav10086/clash-verge-rev` `[x] 核心集成与编译校验完成`
 
 - **目标**：为现有 GUI 增加无感上报功能。
-- **集成思路**：在 `clash-verge-rev` 原有的架构基础上，集成 FlowCollect 的上报模块，使其能在代理流量的同时将数据上报至服务端。
+- **集成思路**：在 `clash-verge-rev` 原有的 Tauri 后端架构上集成 FlowCollect Sidecar 管理模块与 Unix IPC 探测，待桌面端发版实机复测。
 
 ---
 
-## 2. Android 客户端架构细纲
+## 2. Android 客户端架构细纲（`0xav10086/mihomo_box`）
 
-### 前置准备
+### 关键路径与权限规范
 
-工作区：`~/box_for_magisk`（独立 clone 的 taamarin/box_for_magisk 仓库）。
+| 项目 | 路径 / 值 | 说明 |
+|------|-----------|------|
+| 活跃模块目录 | `/data/adb/modules/mihomo_box` | 含 `scripts/mihomo.sh`、`customize.sh`、`post-fs-data.sh`、`uninstall.sh` |
+| Sidecar 二进制 | `/data/adb/mihomo_box/bin/flow_collect_client` | 权限 `0:3005`（`root:net_admin`）/ `0755` |
+| 运行配置 | `/data/adb/mihomo_box/config.yaml` | 权限收紧为 `0600`，复用 `x-flow-collect` 扩展字段 |
+| PID 文件 | `/data/adb/mihomo_box/run/flow_collect.pid` | 由 `scripts/mihomo.sh` 管理，`post-fs-data.sh` 启动前清理 |
+| 日志文件 | `/data/adb/mihomo_box/run/flow_collect.log` | 每次启动轮转重置，可通过 `mihomo.sh fc-logs 50` 查看 |
 
-集成目标：在 Magisk/KernelSU 模块开机启动时，实现 Clash Meta 内核 + FlowCollect 审计上报进程的 Sidecar 共存。
+### 核心实现要点
 
-### Step 1: Fork 分析 — 理解 box_for_magisk 模块结构
+1. **配置查找优先级**（`client/client.go`）：
+   - `-c <path>` 参数 → `FLOW_COLLECT_CONFIG` 环境变量 → 当前/相对/可执行文件目录候选 → `/data/adb/mihomo_box/config.yaml` → `/data/adb/box/clash/config.yaml`（兼容旧路径）。
+2. **Android 纯 Go DNS 与本地代理回退**（`client/dns.go`、`client/client.go`）：
+   - `CGO_ENABLED=0 GOOS=android GOARCH=arm64` 构建无 Bionic `netd` 解析能力且设备无 `/etc/resolv.conf`，会默认回落至 `[::1]:53` 导致建连失败。
+   - 仅在 `runtime.GOOS == "android"` 或缺失 `/etc/resolv.conf` 时启用自定义纯 Go UDP DNS 解析器（`PreferGo: true`），候选顺序：`x-flow-collect.dns-servers` → `dns.default-nameserver`（过滤 DoH/DoT/域名/system）→ 公共 DNS 兜底，单服超时 2.5s 自动切换。
+   - WebSocket 建连（携带 `Authorization: Bearer <token>` 请求头）优先直连；直连失败且配置了 `mixed-port` / `port` 时，自动回退通过本地 Mihomo HTTP 代理建连。
+   - `writeBackDeviceID()` 仅作用域限定在顶层 `x-flow-collect:` 块，并具备自身写回忽略与 200ms 防抖。
+   - `insecure-skip-verify` 默认为 `false`（显式开启才跳过证书校验）。
+3. **Sidecar 生命周期共管**（`mihomo_box/scripts/mihomo.sh`，纯 POSIX `sh`）：
+   - `fc_pid_is_ours()`：`readlink /proc/<pid>/exe` 同时匹配 `"$FC_BIN"` 和 `"$FC_BIN (deleted)"`（防止热更新原子替换后漏杀旧进程）；`cmdline` 回退使用 `grep -qa`（避开 Android `mksh` / `busybox ash` 下 `read` 遇 `\0` 结尾 EOF 返回 `1` 的陷阱）。
+   - `fc_running()` / `fc_sweep_stale()` / `fc_stop()` / `fc_start()`：使用 `busybox setuidgid 0:3005`（复用 TProxy GID 旁路）配合 `setsid` + `detach_pid` 脱离会话；挂载于 `_start_core_body()` 与 `_stop_core_body()`，无冗余 stdout。
+   - 提供 CLI 子命令：`fc-start`（短暂轮询 `execve` 就绪）、`fc-stop`、`fc-sync`、`fc-status`、`fc-logs [N]`。
+4. **热更新防 `ETXTBSY` 与清理**：
+   - `customize.sh`：通过 `cp ... .tmp && mv -f` 原子替换二进制并清理 `$MODPATH/bin`，热更新末尾执行 `fc-sync` 平滑切换新进程而不中断 Mihomo 核心；同时执行 `chmod 600 "$WORKDIR/config.yaml"`。
+   - `post-fs-data.sh` / `uninstall.sh`：软重启或卸载前安全停止残留 Sidecar 并清理 PID 文件。
+5. **打包与 CI**（`mihomo_box/build.sh`、`.github/workflows/build.yml`）：
+   - `build.sh` 支持通过 `FLOW_COLLECT_BIN_ARM64`、本地 `../FlowCollect/client/bin/` 或 `0xav10086/FlowCollect` 最新 Release 下载并打入 `bin/flow_collect_client_arm64`（`.gitignore` 忽略二进制）。
+   - `.github/workflows/build.yml` 自动下载并校验 zip 内必需条目包含 `bin/flow_collect_client_arm64`。
+6. **交叉编译指令**：
+   ```bash
+   cd client && CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -tags client -ldflags="-s -w" -o flow_collect_client_android_arm64 .
+   ```
+   > 注：Go 在 `GOOS=android` 下生成 PIE 可执行文件，按平台规范引用 `/system/bin/linker64`。
 
-- **Agent 任务**：clone 或进入 `taamarin/box_for_magisk` 仓库，阅读其目录结构。
-- **关键文件**：
-  - `module.prop` — Magisk 模块元信息
-  - `service.sh` — 模块启动脚本（通常是 boot_completed 后执行）
-  - `post-fs-data.sh` — 更早期的初始化脚本
-  - `clash.service` 或类似 — Clash 核心的进程管理脚本
-- **产出物**：向人类汇报模块的启动流程、Clash 核心的启动参数（config.yaml 路径、端口等），以及放置附加二进制文件的目录规范。
+### 真机端到端验收记录（`2308CPXD0C` / KernelSU / `arm64-v8a`）
 
-### Step 2: 植入 FlowCollect 审计二进制 `[x] 已完成`
+- `[x]` 运行中热更新无 `Text file busy`，Mihomo PID 保持不中断
+- `[x]` 热更新后 `flow_collect_client` 单实例且无 `(deleted)` 残留进程
+- `[x]` 运行时 `UID:GID` 为 `0:3005`，二进制权限 `0755 0:3005`，`config.yaml` 权限 `0600 0:0`
+- `[x]` 纯 Go DNS 正常解析，WebSocket 首次直连建连成功并持续出现 `[已上报 WS]` 记录
+- `[x]` 国内外代理连通性正常（`CN_HTTP=200`、`INTL_HTTP=204`）
 
-- **Agent 任务**：将 FlowCollect 的 Go 客户端编译为 Android ARM64 二进制，放入模块目录。
-- **具体动作**：
-  1. 在 FlowCollect 仓库中，确认 `client/` 目录的代码支持 Android 交叉编译（`GOOS=android GOARCH=arm64`）。
-  2. 执行交叉编译，产出 `flow_collect_client_android`。
-  3. 复制到 `box_for_magisk` 的合适目录（通常为 `<module>/bin/` 或 `<module>/data/`）。
-- **验收标准**：二进制文件存在于模块目录，且 file 命令确认架构为 `ARM aarch64`。
-- **已完成**：
-  - 废弃 INI 配置，改用 YAML（`gopkg.in/yaml.v3`）
-  - 支持 `-c` 命令行参数指定 `config.yaml` 路径
-  - 支持 `FLOW_COLLECT_CONFIG` 环境变量
-  - 智能路径检测：当前目录 → 可执行文件目录 → Android 默认路径
-  - 解析 `x-flow-collect` 扩展字段（Mihomo 忽略未知顶层字段）
-  - 编译指令：`GOOS=android GOARCH=arm64 go build -tags client -o flow_collect_client_android -ldflags="-s -w"`
+### 归档参考：`0xav10086/box_for_magisk`（已停用）
 
-### Step 3: 改写启动脚本 — Sidecar 进程共管 `[x] 已完成`
-
-- **Agent 任务**：修改 `service.sh`（或模块的进程管理器脚本），在拉起 Clash Meta 核心的同时拉起 FlowCollect 客户端。
-- **具体动作**：
-  1. 在启动 Clash 核心的命令之后（或之前），增加启动 FlowCollect 客户端的逻辑。
-  2. 确保 `flow_collect_client` 的配置参数（服务端地址、Token、设备 ID）通过环境变量或配置文件传递。
-  3. 增加进程保活逻辑：Clash 核心退出时是否同时退出 collector？collector 崩溃时是否自动重启？
-- **关键设计决策**：
-  - 两个进程的命令空间（共享 netns？Clash 需要透明代理权限）
-  - 日志输出策略（各自写独立文件，还是统一由 logd 管理）
-- **验收标准**：模块安装后重启设备，`ps | grep flow_collect` 和 `ps | grep clash` 均能看到进程在运行。
-- **已完成**：
-  - 修改 `customize.sh`：在刷入时将 `flow_collect_client_android` 复制到 `/data/adb/box/bin/flow_collect_client`，设置 `root:net_admin` (0:3005) 权限
-  - 修改 `box.service`：
-    - `start_box()`：在 `box_bin_status` 之后启动 FlowCollect Sidecar，使用 `nohup busybox setuidgid root:net_admin` 运行，PID 写入 `${box_run}/flow_collect.pid`，日志输出到 `${box_run}/flow_collect.log`
-    - `stop_box()`：在 `stop_cron` 之后、主进程 kill 之前，优雅停止 FlowCollect 客户端（SIGTERM），清理 PID 文件
-  - 配置获取：通过 `-c /data/adb/box/clash/config.yaml` 显式指定（无环境变量）
-  - 防劫持策略：使用 `root:net_admin` 运行，复用现有 iptables UID/GID 豁免规则
-
-### Step 4: 流量上报验证 — 端到端测试
-
-- **Agent 任务**：在真实的 Android 设备或模拟器上安装模块，验证数据链路。
-- **具体动作**：
-  1. 将模块打包为 `.zip`，通过 Magisk/KernelSU Manager 刷入。
-  2. 确认 Clash 代理正常（能科学上网）。
-  3. 确认 FlowCollect 服务端收到设备上报的流量数据（访问服务端 API `/api/stats` 能看到该设备）。
-- **验收标准**：服务端设备列表中出现新设备，且有持续的流量数据刷新。
-
-### Step 5（可选）: 模块打包与分发 `[x] 已完成`
-
-- **Agent 任务**：编写或更新模块的 `update.json` 和 `customize.sh`，实现模块的在线更新支持。
-- **具体动作**：
-  1. 将 FlowCollect 二进制和 Clash 核心打包进同一个模块 zip。
-  2. 在模块描述中注明集成状态。
-- **已完成**：
-  - `update.json`：`zipUrl` 和 `changelog` 指向 `0xav10086/box_for_magisk`
-  - `module.prop`：`updateJson` 指向本项目 fork
-  - `customize.sh`：音量键超时缩短为 5 秒，默认自动确认安装
-  - 打包产物：`~/box_for_magisk/box_for_root-v1.10.2.zip` (2.7MB)
-  - 包含内容：`flow_collect_client_android` + 完整模块结构
+旧版模块路径为 `/data/adb/box/bin/flow_collect_client` 与 `/data/adb/box/clash/config.yaml`，仓库已在 GitHub 归档，不再维护。
 
 ---
 
@@ -108,57 +84,29 @@
 
 集成目标：在 Clash Verge Rev 的 Tauri 后端中，实现 Clash/Mihomo 核心 + FlowCollect 审计上报进程的 Sidecar 共存。当用户开启代理/启动核心时，静默拉起 FC 客户端；退出时一并销毁。
 
-### Step 1: 扩展交叉编译 — Windows/macOS 桌面二进制 `[ ] 待执行`
+### Step 1: 跨平台交叉编译（Release CI 产出） `[x] 已完成`
 
-- **Agent 任务**：在 `~/FlowCollect/client_build.sh` 中增加 Windows (amd64) 和 macOS (amd64/arm64) 的交叉编译目标。
-- **具体动作**：
-  1. 增加 `GOOS=windows GOARCH=amd64` 编译目标，产出 `flow_collect_client_windows_amd64.exe`。
-  2. 增加 `GOOS=darwin GOARCH=amd64` 编译目标，产出 `flow_collect_client_darwin_amd64`。
-  3. 增加 `GOOS=darwin GOARCH=arm64` 编译目标，产出 `flow_collect_client_darwin_arm64`。
-  4. 所有产出物输出到 `~/FlowCollect/smart_spend/dist/`。
-- **验收标准**：`file` 命令确认各二进制架构正确（Windows: PE32+ executable x86-64; macOS: Mach-O 64-bit executable x86_64/arm64）。
+- `.github/workflows/release.yml` 使用 `CGO_ENABLED=0` 并行矩阵编译 `windows/amd64`、`darwin/amd64`、`darwin/arm64`、`linux/amd64`、`android/arm64` 五平台二进制并上传至 GitHub Releases（严禁混入 `smart_spend/dist/`）。
+- `client/api_unix.go` 已对齐 Unix IPC 候选路径：`FLOW_COLLECT_IPC_PATH` → `/tmp/verge/verge-mihomo.sock` → `~/.config/verge/...` → Linux/macOS Tauri data_dir 路径；`client/client.go` 已加固 `mihomoClientLock` 与失败重置机制。
 
-### Step 2: Rust 侧修改 — FlowCollect Sidecar 管理模块 `[ ] 待执行`
+### Step 2: Rust 侧修改 — FlowCollect Sidecar 管理模块 `[x] 已完成`
 
-- **Agent 任务**：在 `~/clash-verge-rev/src-tauri/src/core/` 下新建 `flow_collect.rs`，实现 FC 客户端子进程的生命周期管理。
-- **具体动作**：
-  1. 新建 `flow_collect.rs`，导出 `start_flow_collect()` 和 `stop_flow_collect()` 函数。
-  2. 使用 `std::process::Command` 启动 `flow_collect_client` 子进程，通过 `-c` 参数传递 Clash `config.yaml` 路径。
-  3. 全局持有子进程句柄（`Mutex<Option<Child>>` 或 `OnceLock`），支持优雅停止（SIGTERM/TerminateProcess）+ 超时强杀。
-  4. 二进制定位策略：从 Tauri sidecar 目录（`current_exe().parent()`）查找 `flow_collect_client` 可执行文件。
-  5. 在 `mod.rs` 中导出新模块。
-- **关键设计决策**：
-  - 复用 Clash config.yaml 中的 `x-flow-collect` 扩展字段（与 Android 端一致），无需额外配置文件。
-  - FC 客户端以普通用户权限运行（不需要 root/admin），因为它仅读取 Mihomo API 和发送 WebSocket。
-- **验收标准**：`flow_collect.rs` 编译通过，函数签名正确。
+- `src-tauri/src/core/flow_collect.rs`：新增 `open_sidecar_log()` 输出至 `<app_home_dir>/logs/sidecar/flow_collect.log`，导出 `pid()` / `get_flow_collect_pid()`。
+- `src-tauri/src/cmd/flow_collect.rs`：改用 `gethostname::gethostname()` 读取本机设备名（修复原 `/api/devices` 取首条记录的 Bug），移除 `danger_accept_invalid_certs(true)`，修复 UTF-8 字符串截断问题。
 
-### Step 3: Hook 到 CoreManager 生命周期 `[ ] 待执行`
+### Step 3: Hook 到 CoreManager 生命周期 & 编译校验 `[x] 已完成`
 
-- **Agent 任务**：修改 Clash Verge Rev 的核心生命周期管理代码，在启动/停止 Clash 核心时同步管理 FC 进程。
-- **具体动作**：
-  1. 修改 `src-tauri/src/core/manager/lifecycle.rs`：
-     - `start_core()`：在 `start_core_by_sidecar()` 或 `start_core_by_service()` 成功后，调用 `flow_collect::start_flow_collect()`。
-     - `stop_core()`：在停止核心之前，先调用 `flow_collect::stop_flow_collect()`。
-  2. 修改 `src-tauri/src/feat/window.rs`：
-     - `clean_async()`：在 `core_task` 中停止核心之前，先停止 FlowCollect 进程，确保退出时 FC 进程不残留。
-- **验收标准**：启动 Clash 核心后，`ps | grep flow_collect` 可见进程；停止核心后进程消失。
+- 已完成 `cargo check --features clippy` 编译校验通过（退出码 0）。
 
-### Step 4: Tauri 资源打包配置 `[ ] 待执行`
+### Step 4: Tauri 资源打包与预构建脚本 `[x] 已完成`
 
-- **Agent 任务**：将 FlowCollect 客户端二进制注册为 Tauri sidecar 资源，确保打包后可被定位。
-- **具体动作**：
-  1. 方案 A（推荐）：在 `tauri.conf.json` 或 `Cargo.toml` 的 `[tauri.bundle]` 中注册 sidecar。
-  2. 方案 B（轻量）：运行时从 `current_exe().parent()` 目录查找 `flow_collect_client`，无需 Tauri sidecar 机制。
-  3. 在 GitHub Actions 或 Makefile.toml 中增加构建步骤，将 FlowCollect 二进制复制到 sidecar 目录。
-- **验收标准**：打包后的 `.msi` / `.dmg` / `.AppImage` 中包含 `flow_collect_client` 二进制。
+- `scripts/prebuild.mjs` 从 FlowCollect 最新 Release 下载对应平台二进制至 `src-tauri/sidecar/`；已通过 `node --check scripts/prebuild.mjs` 校验。
 
-### Step 5: 桌面端端到端测试 `[ ] 待执行`
+### Step 5: 桌面端端到端测试 `[ ] 待真机发版复测`
 
-- **Agent 任务**：在真实的 Windows / macOS 机器上安装打包产物，验证数据链路。
-- **具体动作**：
+- **验收步骤**：
   1. 安装 Clash Verge Rev（含 FC 集成版）。
-  2. 在 config.yaml 中配置 `x-flow-collect` 字段（remote-server、remote-token、device-id）。
+  2. 在 `config.yaml` 中配置 `x-flow-collect` 字段（`remote-server`、`remote-token`、`device-id`）。
   3. 开启系统代理 / 启动核心，确认 FC 客户端自动拉起。
-  4. 访问服务端 `/api/stats`，确认该设备出现在设备列表中，且有持续的流量数据。
-  5. 关闭核心 / 退出 Clash Verge Rev，确认 FC 进程被销毁。
-- **验收标准**：服务端设备列表中出现桌面端设备，且退出后无残留进程。
+  4. 访问服务端 `/api/stats` 与 Dashboard，确认该设备上线并有持续流量数据。
+  5. 关闭核心 / 退出 Clash Verge Rev，确认 FC 进程被销毁且无残留。

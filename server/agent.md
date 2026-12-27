@@ -18,8 +18,9 @@
 | 目标 | 说明 | 状态 |
 |------|------|------|
 | 动态订阅分发 | 读取 `templates/*.yaml` + `templates/RuleSet/` + `templates/*.csv`，通过 `/sub` 路由生成个性化订阅链接 | `[x]` |
-| 模板文件原始分发 | 通过 `/templates/*filepath` 供 proxy-providers / rule-providers 拉取 YAML 模板 | `[x]` |
-| 流量审计 API | REST + WebSocket 接收 Sidecar 上报数据 | `[x]` |
+| 模板文件原始分发 | 通过 `/templates/*filepath` 供 proxy-providers / rule-providers 与分设备订阅（`templates/devices/<device>.yaml`）拉取原始 YAML | `[x]` |
+| 流量审计 API | REST + WebSocket 接收 Sidecar 上报数据，提供 `/api/history` 历史趋势与 `/health` 探活 | `[x]` |
+| 仪表盘独立鉴权 | `ServerSetting.ini` 支持 `[dashboard]` 段（`Username` / `Password`，留空分别回退 `EmailUser` / `ServerToken`） | `[x]` |
 | SQLite 持久化 | 流量数据本地存储（WAL 模式） | `[x]` |
 | CORS + WebSocket 放行 | 允许跨域升级请求，放行 Cloudflare 特有头部 | `[x]` |
 | TrustedPlatform 真实 IP | 适配 Cloudflare 隧道部署 | `[x]` |
@@ -39,26 +40,33 @@
 ```
 server/
 ├── main.go                      # 入口：ensureDirs()、setupLogging()、Gin 引擎初始化、路由注册、cron 调度
-├── config.go                    # 配置管理：加载/监听 ServerSetting.ini，支持热更新
+├── config.go                    # 配置管理：加载/监听 ServerSetting.ini（含 [dashboard]），支持热更新
 ├── docker.go                    # 通用 URL 可达性检查工具（HealthCheck，留空则禁用）
-├── handlers.go                  # REST API 处理：/api/auth、/api/stats、/api/devices、/report
-├── sub_handler.go               # 订阅分发：读取 templates/ 动态生成 Clash 配置；模板文件原始分发
-├── websocket.go                 # WebSocket 端点：/ws 实时流量上报接收与推送
+├── handlers.go                  # REST API 处理：/api/auth、/api/stats、/api/history、/api/devices、/report
+├── sub_handler.go               # 订阅分发：读取 templates/ 动态生成 Clash 配置；/templates/*filepath 原始分发
+├── websocket.go                 # WebSocket 端点：/ws 实时流量上报接收（Bearer Header 鉴权）
 ├── service.go                   # 业务逻辑：订阅抓取、日报生成、邮件发送
 ├── yaml_config.go               # 模板与规则编译：下载订阅源、解析 CSV、编译 RuleSet；watchCSV 热更新；ExtractConfigFromMainSub
 ├── db.go                        # 数据库：SQLite 模型定义与初始化（WAL 模式）
 ├── fake_api.go                  # 仿真数据：/api/fake/stats 随机流量生成器
 ├── utils.go                     # 工具函数：流量格式化（formatNetworkBytes、formatBytes）
+├── Dockerfile                   # 多阶段构建镜像（支持 ARG VERSION）
+├── docker-compose.yml           # Compose 编排模板
+├── config_test.go               # 配置加载与 [dashboard] 回退单元测试
+├── history_test.go              # /api/history 聚合查询单元测试
+├── yaml_config_test.go          # 规则集编译与 YAML 处理单元测试
 ├── email_test.go                # 邮件告警测试（//go:build test）
 ├── go.mod / go.sum              # Go 依赖管理
 │
 ├── configs/                     # 配置文件（*.ini 被 .gitignore 忽略）
-│   ├── ServerSetting.ini        #   运行时配置（端口、Token、SMTP、订阅链接、HealthCheckURL 等）
+│   ├── ServerSetting.ini        #   运行时配置（端口、Token、[dashboard]、[smtp]、订阅链接、HealthCheckURL 等）
 │   └── ServerSetting.ini.example#   配置模板（提交到仓库供参考）
 │
-├── templates/                   # 订阅模板与规则集（/sub 路由读取此目录）
+├── templates/                   # 订阅模板与规则集（/sub 与 /templates/* 路由读取此目录）
 │   ├── 86_rule_set_collect.csv  #   规则集清单（target → URL 映射，修改后自动重编规则集）
-│   ├── *_nodes.yaml             #   节点模板文件（被 /sub 和 /templates/* 路由读取）
+│   ├── *_nodes.yaml             #   节点模板文件（被 /sub 的 *.yaml glob 合并读取）
+│   ├── devices/                 #   分设备主配置（不参与 /sub *.yaml glob，避免被误认为节点模板）
+│   │   └── <device_id>.yaml     #     如 xiaomi_mix_fold_3.yaml（独立 x-flow-collect.device-id）
 │   └── RuleSet/                 #   编译后的 Clash 规则集文件
 │       ├── 86BemlyRules.yaml    #     bemly 策略组规则
 │       ├── 86DirectRules.yaml   #     直连策略组规则
@@ -134,40 +142,28 @@ server/
 
 **等待时间**：推送 tag 后，sleep 140 秒等待 CI 完成。
 
-**ECS 部署方式（docker-compose）**：
+**ECS 生产部署方式（Docker Compose + Caddy v2）**：
 
-服务端通过 `docker-compose.yml` 编排，Go server 仅绑定 `127.0.0.1:8686`，由 Nginx 反代对外提供服务。
+原原生静态二进制 + systemd（`flow-collect-server.service` / `/opt/flow_collect_server`）方案已下线，现统一迁移至 **Docker Compose** 部署，运行时目录与代码仓库隔离，放在 `~/flow_collect_server/`；对外由 **Caddy v2**（`/etc/caddy/Caddyfile`）反代并托管前端静态资源。
 
 ```bash
-# 在 ECS 上部署
-cd /path/to/flow_collect/server
-# 准备 configs/ServerSetting.ini 和 templates/ 目录
-docker compose up -d
+# 在 ECS 上部署/重建
+cd ~/flow_collect_server
+# 准备 configs/ServerSetting.ini（权限 0600）与 templates/ 目录
+docker compose up -d --build
 ```
 
-`docker-compose.yml` 内容：
-```yaml
-services:
-  flow-server:
-    build: .
-    container_name: flow_server
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8686:8686"
-    volumes:
-      - ./configs:/app/configs
-      - ./templates:/app/templates
-      - ./data:/app/data
-      - ./logs:/app/logs
-    environment:
-      - TZ=Asia/Shanghai
-```
+`docker-compose.yml` 要点：
+- 容器内 `ListenPort = :8686`，宿主机端口映射限制为 `127.0.0.1:8686:8686`。
+- 指定 `user: "<host_uid>:<host_gid>"`（当前 ECS 为 `1002:1003`），避免宿主机 `0600` 权限的 `ServerSetting.ini` 与 SQLite 文件出现权限报错。
+- 挂载 `./configs:/app/configs`、`./templates:/app/templates`、`./data:/app/data`、`./logs:/app/logs`，设置 `TZ=Asia/Shanghai`。
 
 **架构说明**：
-- ECS 有固定公网 IP，`subscription.0xav10086.space` DNS 解析到 ECS（无 Cloudflare 代理）
-- Go server 通过 Nginx 反代对外，前端和 API 同域（`dash.0xav10086.space`），无 CORS 问题
-- 不再需要 CF Tunnel，不再需要挂载 Docker Socket
-- Sidecar 客户端通过 Nginx 反代的 `/ws` 端点上报流量
+- **Caddy v2** 负责自动 HTTPS 证书（仅启用 HTTP/1.1 & HTTP/2，释放 UDP 443）：
+  - `subscription.0xav10086.space`：全量反代至 `127.0.0.1:8686`。
+  - `dash.0xav10086.space`：将 `/health`、`/api/*`、`/ws`、`/ws/*`、`/sub`、`/sub/*`、`/templates/*` 反代至 `127.0.0.1:8686`，静态托管 `/var/www/dash/`（`smart_spend/dist`）及 `/var/www/dash/node-panel/`（`metacubexd`）。
+- Sidecar 客户端通过 Caddy 反代的 `wss://.../ws` 上报流量（携带 `Authorization: Bearer <token>` 请求头）。
+- 可选支持 Cloudflare 隧道（`r.TrustedPlatform = gin.PlatformCloudflare` 已保留）。
 
 ---
 
@@ -188,22 +184,27 @@ services:
 
 ### 3.2 模板文件原始分发（`/templates/*filepath`）
 
-供 Clash 内核的 proxy-providers / rule-providers 直接拉取原始 YAML 文件。
+供 Clash 内核的 proxy-providers / rule-providers 直接拉取原始 YAML 文件，并支持**分设备订阅配置**拉取。
 
 ```
-客户端 GET /templates/PowerBy0xav10086?token=YourSecretToken
-  → 返回 ./templates/PowerBy0xav10086 文件的原始内容
-  → 用于 proxy-providers: { path: "...", url: "https://subscription.0xav10086.space/templates/..." }
+节点/规则集:
+  GET /templates/RuleSet/86JPRules.yaml?token=<ServerToken>
+
+分设备主配置（置于 templates/devices/ 子目录，与 templates/*.yaml 节点模板 glob 隔离）:
+  GET /templates/devices/xiaomi_mix_fold_3.yaml?token=<ServerToken>
+  → 返回各自独立的 x-flow-collect.device-id，避免多台设备共用 my-pc / my-android
 ```
 
-鉴权：URL 参数 `token` 验证，与 `/sub` 共享鉴权逻辑。
+鉴权：URL 参数 `token` 验证，与 `/sub` 共享鉴权逻辑（`filepath.Clean` 防路径遍历）。
 
-### 3.3 流量审计 API（`/api/*`）
+### 3.3 流量审计 API（`/api/*` 与 `/health`）
 
 | 路由 | 方法 | 鉴权 | 说明 |
 |------|------|------|------|
-| `/api/auth` | POST | 无 | 设备认证 |
-| `/api/stats` | GET | Bearer Token | 获取流量统计 |
+| `/health` | GET | 无 | 健康检查探针 |
+| `/api/auth` | POST | 无 | 仪表盘登录认证（支持 `[dashboard]` 段，留空回退 `EmailUser` / `ServerToken`） |
+| `/api/stats` | GET | Bearer Token | 获取流量统计（含本地零点 `today`、设备 `is_online` / `last_seen` / `main_sub_file`） |
+| `/api/history` | GET | Bearer Token | 获取历史流量趋势（支持 `range=1h\|24h\|7d`） |
 | `/api/devices` | GET | Bearer Token | 获取设备列表 |
 | `/api/fake/stats` | GET | Bearer Token | 随机仿真流量数据 |
 | `/api/trigger-update` | POST | Bearer Token | 手动触发订阅与规则更新 |
@@ -212,8 +213,8 @@ services:
 
 | 路由 | 方法 | 鉴权 | 说明 |
 |------|------|------|------|
-| `/report` | POST | Bearer Token | Sidecar 上报流量数据 |
-| `/ws` | GET | URL Token 参数 | WebSocket 实时流量推送 |
+| `/report` | POST | Bearer Header | Sidecar HTTP 上报流量数据 |
+| `/ws` | GET | Bearer Header | WebSocket 实时流量上报（握手阶段校验 `Authorization: Bearer <token>`） |
 
 ### 3.5 Token 鉴权方式
 
@@ -221,8 +222,8 @@ services:
 
 | 方式 | 适用路由 | 验证方式 |
 |------|----------|----------|
-| **Bearer Header** | `/api/*`、`/report` | `Authorization: Bearer YourSecretToken`（`TokenAuthMiddleware()`）|
-| **URL Query** | `/sub`、`/ws`、`/templates/*` | `?token=YourSecretToken`（`queryTokenAuth()`）|
+| **Bearer Header** | `/api/*`、`/report`、`/ws` | `Authorization: Bearer <ServerToken>` |
+| **URL Query** | `/sub`、`/templates/*` | `?token=<ServerToken>` |
 
 ---
 
