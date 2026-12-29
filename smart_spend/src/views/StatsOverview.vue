@@ -127,20 +127,21 @@ const subscriptions = computed(() => {
   const nowSec = Math.floor(Date.now() / 1000)
 
   return list.map((sub, idx) => {
-    const used = Number(sub.Used || 0)
-    const total = Number(sub.Total || 0)
+    const used = Number(sub.used ?? sub.Used ?? 0)
+    const total = Number(sub.total ?? sub.Total ?? 0)
     const remaining = Math.max(0, total - used)
     const usedPct = total > 0 ? Math.round((used / total) * 100) : 0
-    const expire = Number(sub.Expire || 0)
+    const expire = Number(sub.expire ?? sub.Expire ?? 0)
     const daysLeft = expire > 0 ? Math.ceil((expire - nowSec) / 86400) : null
+    const host = String(sub.name || '').trim() || getAirportName(sub.SubUrl || sub.sub_url || '')
 
     let barClass = 'ok'
     if (usedPct >= 90) barClass = 'danger'
     else if (usedPct >= 80) barClass = 'warn'
 
     return {
-      key: sub.ID || `${idx}-${sub.SubUrl}`,
-      host: getAirportName(sub.SubUrl || ''),
+      key: sub.id ?? sub.ID ?? `${idx}-${host}`,
+      host,
       usedPct,
       usedText: formatBytes(used),
       totalText: formatBytes(total),

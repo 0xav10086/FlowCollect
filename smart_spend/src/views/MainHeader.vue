@@ -67,18 +67,49 @@
       </button>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="订阅链接与云端更新" width="420px" append-to-body>
+    <el-dialog v-model="dialogVisible" title="订阅链接与云端更新" width="460px" append-to-body>
       <div class="dialog-body">
         <p class="dialog-tip">链接会自动附带当前登录凭证写入剪贴板（不在界面中明文回显）。</p>
-        <el-button class="full-btn" type="success" @click="copyLink('desktop')">
-          复制桌面端订阅（{{ desktopFile }}）
-        </el-button>
-        <el-button class="full-btn" type="success" plain @click="copyLink('android')">
-          复制 Android 端订阅（{{ androidFile }}）
-        </el-button>
-        <el-button class="full-btn" plain @click="copyLink('dynamic')">
-          复制动态拼接订阅（/sub）
-        </el-button>
+
+        <template v-if="deviceTemplateList.length > 0">
+          <div class="section-label">分设备专属订阅（独立 device-id）</div>
+          <div class="device-tpl-list">
+            <div v-for="tpl in deviceTemplateList" :key="tpl.output" class="device-tpl-row">
+              <div class="device-tpl-info">
+                <span class="device-tpl-id">{{ tpl.device_id || tpl.output }}</span>
+                <span class="profile-badge" :class="tpl.profile === 'android' ? 'android' : 'desktop'">
+                  {{ tpl.profile === 'android' ? 'Android' : tpl.profile === 'desktop' ? 'Desktop' : (tpl.profile || 'Default') }}
+                </span>
+              </div>
+              <el-button size="small" type="success" plain @click="copyTemplateUrl(tpl.output, tpl.device_id || tpl.output)">
+                复制
+              </el-button>
+            </div>
+          </div>
+
+          <div class="dialog-divider"></div>
+          <div class="section-label">通用模板</div>
+          <div class="quick-btn-row">
+            <el-button class="flex-btn" plain @click="copyLink('desktop')">
+              母模板（{{ desktopFile }}）
+            </el-button>
+            <el-button class="flex-btn" plain @click="copyLink('dynamic')">
+              动态订阅（/sub）
+            </el-button>
+          </div>
+        </template>
+
+        <template v-else>
+          <el-button class="full-btn" type="success" @click="copyLink('desktop')">
+            复制桌面端订阅（{{ desktopFile }}）
+          </el-button>
+          <el-button class="full-btn" type="success" plain @click="copyLink('android')">
+            复制 Android 端订阅（{{ androidFile }}）
+          </el-button>
+          <el-button class="full-btn" plain @click="copyLink('dynamic')">
+            复制动态拼接订阅（/sub）
+          </el-button>
+        </template>
 
         <div class="dialog-divider"></div>
 
@@ -97,9 +128,16 @@ import { useDark, useToggle } from '@vueuse/core'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiPost } from '@/utils/http'
 
+interface DeviceTemplateItem {
+  output: string
+  profile: string
+  device_id: string
+}
+
 const props = defineProps<{
   isFake?: boolean
   mainSubFile?: string
+  deviceTemplates?: DeviceTemplateItem[]
   lastUpdated?: string
   loading?: boolean
 }>()
@@ -117,6 +155,9 @@ const updating = ref(false)
 
 const desktopFile = computed(() => (props.mainSubFile || 'PowerBy0xav10086').trim())
 const androidFile = computed(() => `${desktopFile.value}-android`)
+const deviceTemplateList = computed(() =>
+  Array.isArray(props.deviceTemplates) ? props.deviceTemplates : []
+)
 
 const getSubBaseUrl = () => {
   const configured = (import.meta.env.VITE_SUB_BASE_URL as string) || ''
@@ -124,6 +165,36 @@ const getSubBaseUrl = () => {
     return configured.replace(/\/+$/, '')
   }
   return window.location.origin
+}
+
+const encodeTemplatePath = (relPath: string) =>
+  relPath
+    .split('/')
+    .filter(Boolean)
+    .map(encodeURIComponent)
+    .join('/')
+
+const copyToClipboard = async (url: string, label: string) => {
+  try {
+    await navigator.clipboard.writeText(url)
+    ElMessage.success(`${label}已复制到剪贴板（凭证已隐藏）`)
+    dialogVisible.value = false
+  } catch {
+    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
+  }
+}
+
+const copyTemplateUrl = async (output: string, labelName: string) => {
+  const token = localStorage.getItem('token') || ''
+  if (!token) {
+    ElMessage.error('请先登录后再复制订阅链接')
+    router.push('/')
+    return
+  }
+  const base = getSubBaseUrl()
+  const encodedPath = encodeTemplatePath(output)
+  const url = `${base}/templates/${encodedPath}?token=${encodeURIComponent(token)}`
+  await copyToClipboard(url, `${labelName} 订阅链接`)
 }
 
 const copyLink = async (kind: 'desktop' | 'android' | 'dynamic') => {
@@ -140,23 +211,17 @@ const copyLink = async (kind: 'desktop' | 'android' | 'dynamic') => {
   let label = ''
 
   if (kind === 'desktop') {
-    url = `${base}/templates/${encodeURIComponent(desktopFile.value)}?token=${encodedToken}`
+    url = `${base}/templates/${encodeTemplatePath(desktopFile.value)}?token=${encodedToken}`
     label = '桌面端订阅链接'
   } else if (kind === 'android') {
-    url = `${base}/templates/${encodeURIComponent(androidFile.value)}?token=${encodedToken}`
+    url = `${base}/templates/${encodeTemplatePath(androidFile.value)}?token=${encodedToken}`
     label = 'Android 端订阅链接'
   } else {
     url = `${base}/sub?token=${encodedToken}`
     label = '动态订阅链接'
   }
 
-  try {
-    await navigator.clipboard.writeText(url)
-    ElMessage.success(`${label}已复制到剪贴板（凭证已隐藏）`)
-    dialogVisible.value = false
-  } catch {
-    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
-  }
+  await copyToClipboard(url, label)
 }
 
 const triggerUpdate = async () => {
@@ -351,6 +416,74 @@ const goToGithub = () => {
 
 .full-btn {
   width: 100%;
+  margin-left: 0 !important;
+}
+
+.section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.device-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.device-tpl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.device-tpl-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.device-tpl-id {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.profile-badge.android {
+  background: rgba(52, 211, 153, 0.16);
+  color: #059669;
+}
+
+.profile-badge.desktop {
+  background: rgba(56, 189, 248, 0.16);
+  color: #0284c7;
+}
+
+.quick-btn-row {
+  display: flex;
+  gap: 8px;
+}
+
+.flex-btn {
+  flex: 1;
   margin-left: 0 !important;
 }
 

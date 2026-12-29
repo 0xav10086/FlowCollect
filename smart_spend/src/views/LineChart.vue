@@ -2,20 +2,43 @@
   <div class="panel-card chart-panel">
     <div class="panel-header">
       <div>
-        <h2>流量趋势</h2>
+        <div class="title-row">
+          <h2>流量趋势</h2>
+          <button
+            v-if="selectedDevice"
+            class="device-filter-chip"
+            @click="$emit('update:selectedDevice', '')"
+            title="点击清除设备筛选"
+          >
+            {{ selectedDevice }} ×
+          </button>
+        </div>
         <span class="panel-subtitle">{{ rangeSubtitle }}</span>
       </div>
 
-      <div class="range-pills">
-        <button
-          v-for="opt in rangeOptions"
-          :key="opt.value"
-          class="range-pill"
-          :class="{ active: currentRange === opt.value }"
-          @click="selectRange(opt.value)"
+      <div class="controls-row">
+        <select
+          v-if="deviceOptions.length > 0"
+          class="device-select"
+          :value="selectedDevice || ''"
+          @change="onDeviceSelectChange"
+          aria-label="筛选设备"
         >
-          {{ opt.label }}
-        </button>
+          <option value="">全部设备</option>
+          <option v-for="name in deviceOptions" :key="name" :value="name">{{ name }}</option>
+        </select>
+
+        <div class="range-pills">
+          <button
+            v-for="opt in rangeOptions"
+            :key="opt.value"
+            class="range-pill"
+            :class="{ active: currentRange === opt.value }"
+            @click="selectRange(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -47,10 +70,27 @@ interface HistoryPoint {
   total_down: number
 }
 
+const props = defineProps<{
+  selectedDevice?: string
+  devices?: string[]
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:selectedDevice', value: string): void
+}>()
+
 const isDark = useDark()
 const currentRange = ref<RangeKey>('24h')
 const points = ref<HistoryPoint[]>([])
 const loading = ref(false)
+let requestSeq = 0
+
+const deviceOptions = computed(() => (Array.isArray(props.devices) ? props.devices : []))
+
+const onDeviceSelectChange = (ev: Event) => {
+  const target = ev.target as HTMLSelectElement
+  emit('update:selectedDevice', target.value)
+}
 
 const stageRef = ref<HTMLElement | null>(null)
 const chartEl = ref<HTMLElement | null>(null)
@@ -211,26 +251,49 @@ const renderChart = () => {
 }
 
 const fetchHistory = async () => {
+  const seq = ++requestSeq
   loading.value = true
   try {
-    const data = await apiFetch(`/api/history?range=${currentRange.value}`)
+    const params = new URLSearchParams({ range: currentRange.value })
+    if (props.selectedDevice) {
+      params.set('device', props.selectedDevice)
+    }
+    const data = await apiFetch(`/api/history?${params.toString()}`)
+    if (seq !== requestSeq) return
     points.value = Array.isArray(data?.points) ? data.points : []
   } catch (err) {
+    if (seq !== requestSeq) return
     console.error('Failed to fetch history:', err)
     points.value = []
   } finally {
-    loading.value = false
-    renderChart()
+    if (seq === requestSeq) {
+      loading.value = false
+      renderChart()
+    }
+  }
+}
+
+const stopPoll = () => {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer)
+    pollTimer = null
   }
 }
 
 const schedulePoll = () => {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
+  stopPoll()
+  if (document.visibilityState === 'hidden') return
   const ms = rangeOptions.find((o) => o.value === currentRange.value)?.pollMs || 60_000
   pollTimer = window.setInterval(fetchHistory, ms)
+}
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    stopPoll()
+  } else {
+    fetchHistory()
+    schedulePoll()
+  }
 }
 
 const selectRange = (range: RangeKey) => {
@@ -242,6 +305,17 @@ const selectRange = (range: RangeKey) => {
 
 watch(isDark, () => {
   renderChart()
+})
+
+watch(
+  () => props.selectedDevice,
+  () => {
+    fetchHistory()
+  }
+)
+
+defineExpose({
+  refresh: fetchHistory,
 })
 
 onMounted(() => {
@@ -256,10 +330,12 @@ onMounted(() => {
   }
   fetchHistory()
   schedulePoll()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  stopPoll()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   resizeObserver?.disconnect()
   chart?.dispose()
   chart = null
@@ -297,6 +373,50 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 700;
   color: var(--text-primary);
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.device-filter-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.device-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--card-border);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  max-width: 170px;
+}
+
+.device-select option {
+  background: #0f172a;
+  color: #f1f5f9;
 }
 
 .panel-subtitle {

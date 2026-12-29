@@ -4,21 +4,32 @@
       <MainHeader
         :is-fake="isFake"
         :main-sub-file="mainSubFile"
+        :device-templates="deviceTemplates"
         :last-updated="lastUpdated"
         :loading="loading"
-        @refresh="fetchStats"
+        @refresh="handleRefresh"
       />
 
       <StatsOverview :stats="stats" :is-fake="isFake" />
 
       <main class="dashboard-grid">
         <section class="grid-main">
-          <LineChart />
+          <LineChart
+            ref="lineChartRef"
+            :selected-device="selectedDevice"
+            :devices="deviceNames"
+            @update:selected-device="selectedDevice = $event"
+          />
         </section>
 
         <aside class="grid-side">
           <FlowDistribution :stats="stats" :is-fake="isFake" />
-          <EquipmentStatus :stats="stats" :is-fake="isFake" />
+          <EquipmentStatus
+            :stats="stats"
+            :is-fake="isFake"
+            :selected-device="selectedDevice"
+            @select-device="toggleDeviceFilter"
+          />
         </aside>
       </main>
     </div>
@@ -26,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useDark } from '@vueuse/core'
 import { apiFetch } from '@/utils/http'
 import MainHeader from '@/views/MainHeader.vue'
@@ -35,12 +46,33 @@ import LineChart from '@/views/LineChart.vue'
 import FlowDistribution from '@/views/FlowDistribution.vue'
 import EquipmentStatus from '@/views/EquipmentStatus.vue'
 
+interface DeviceTemplateItem {
+  output: string
+  profile: string
+  device_id: string
+}
+
 const isDark = useDark()
 const stats = ref<any>(null)
 const isFake = ref(false)
 const mainSubFile = ref('PowerBy0xav10086')
 const lastUpdated = ref('')
 const loading = ref(false)
+const selectedDevice = ref('')
+const lineChartRef = ref<InstanceType<typeof LineChart> | null>(null)
+
+const deviceTemplates = computed<DeviceTemplateItem[]>(() =>
+  Array.isArray(stats.value?.device_templates) ? stats.value.device_templates : []
+)
+
+const deviceNames = computed<string[]>(() => {
+  const list: any[] = Array.isArray(stats.value?.device_stats) ? stats.value.device_stats : []
+  return list.map((d) => String(d.device_name || '')).filter(Boolean)
+})
+
+const toggleDeviceFilter = (name: string) => {
+  selectedDevice.value = selectedDevice.value === name ? '' : name
+}
 
 let pollTimer: number | null = null
 
@@ -68,16 +100,43 @@ const fetchStats = async () => {
   }
 }
 
-onMounted(() => {
+const handleRefresh = () => {
   fetchStats()
-  pollTimer = window.setInterval(fetchStats, 10_000)
-})
+  lineChartRef.value?.refresh()
+}
 
-onUnmounted(() => {
-  if (pollTimer) {
+const startPolling = () => {
+  if (pollTimer !== null) return
+  pollTimer = window.setInterval(fetchStats, 10_000)
+}
+
+const stopPolling = () => {
+  if (pollTimer !== null) {
     clearInterval(pollTimer)
     pollTimer = null
   }
+}
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    stopPolling()
+  } else {
+    fetchStats()
+    startPolling()
+  }
+}
+
+onMounted(() => {
+  fetchStats()
+  if (document.visibilityState !== 'hidden') {
+    startPolling()
+  }
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
+onUnmounted(() => {
+  stopPolling()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
 

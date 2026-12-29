@@ -9,7 +9,14 @@
     </div>
 
     <div v-if="devices.length > 0" class="device-list">
-      <div v-for="dev in devices" :key="dev.name" class="device-card" :class="{ offline: !dev.isOnline }">
+      <div
+        v-for="dev in devices"
+        :key="dev.name"
+        class="device-card"
+        :class="{ offline: !dev.isOnline, selected: selectedDevice === dev.name }"
+        @click="$emit('select-device', dev.name)"
+        title="点击筛选该设备的流量趋势"
+      >
         <div class="device-top">
           <div class="device-avatar" :style="{ backgroundColor: dev.color }">
             {{ dev.name.charAt(0).toUpperCase() }}
@@ -30,7 +37,7 @@
 
           <button
             class="panel-btn"
-            @click="openNodePanel(dev)"
+            @click.stop="openNodePanel(dev)"
             :title="`打开 ${dev.name} 实时节点面板`"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
@@ -42,7 +49,7 @@
         <div class="device-split tabular-nums">
           <span>代理 ↓{{ dev.proxyDown }}</span>
           <span>直连 ↓{{ dev.directDown }}</span>
-          <span>在线 {{ dev.uptimeStr }}</span>
+          <span :title="dev.activeTooltip">{{ dev.activeLabel }}</span>
         </div>
 
         <div class="mini-bar">
@@ -52,6 +59,14 @@
             :style="{ width: seg.width + '%', backgroundColor: seg.color }"
             :title="`${seg.name}: ${seg.val}`"
           ></span>
+        </div>
+
+        <div v-if="dev.topNodes.length > 0" class="top-node-pills tabular-nums">
+          <span v-for="pill in dev.topNodes" :key="pill.name" class="node-pill">
+            <span class="node-pill-dot" :style="{ backgroundColor: pill.color }"></span>
+            <span class="node-pill-name">{{ pill.name }}</span>
+            <span class="node-pill-val">{{ pill.val }}</span>
+          </span>
         </div>
       </div>
     </div>
@@ -64,15 +79,56 @@
       direction="ltr"
       :destroy-on-close="true"
       append-to-body
+      @closed="onDrawerClosed"
     >
-      <iframe
-        v-if="drawerVisible"
-        :src="iframeSrc"
-        class="metacube-iframe"
-        width="100%"
-        height="100%"
-        frameborder="0"
-      />
+      <div class="drawer-body">
+        <form class="endpoint-bar" @submit.prevent="connectEndpoint">
+          <label class="ep-field">
+            <span>Host</span>
+            <input
+              v-model.trim="endpointHost"
+              type="text"
+              placeholder="例如 127.0.0.1 或内网地址"
+              autocomplete="off"
+            />
+          </label>
+          <label class="ep-field ep-port">
+            <span>Port</span>
+            <input
+              v-model.trim="endpointPort"
+              type="text"
+              placeholder="9090"
+              inputmode="numeric"
+              autocomplete="off"
+            />
+          </label>
+          <label class="ep-field">
+            <span>Secret（仅内存）</span>
+            <input
+              v-model="endpointSecret"
+              type="password"
+              placeholder="留空则无鉴权"
+              autocomplete="new-password"
+            />
+          </label>
+          <button type="submit" class="ep-connect-btn">连接</button>
+        </form>
+
+        <iframe
+          v-if="drawerVisible && connectedSrc"
+          :key="connectedSrc"
+          :src="connectedSrc"
+          class="metacube-iframe"
+          width="100%"
+          height="100%"
+          frameborder="0"
+        />
+        <div v-else class="endpoint-placeholder">
+          请输入该设备 Clash/Mihomo External Controller 的 Host 与 Port 后点击“连接”。
+          <br />
+          <span class="placeholder-note">浏览器仅记住 Host 与 Port，绝不会持久化 Secret。</span>
+        </div>
+      </div>
     </el-drawer>
   </div>
 </template>
@@ -83,6 +139,11 @@ import { ref, computed } from 'vue'
 const props = defineProps<{
   stats: any
   isFake?: boolean
+  selectedDevice?: string
+}>()
+
+defineEmits<{
+  (e: 'select-device', name: string): void
 }>()
 
 interface DeviceSegment {
@@ -98,6 +159,11 @@ interface DeviceStat {
   statusText: string
   uptime: number
   uptimeStr: string
+  activeDays: number
+  activeLabel: string
+  activeTooltip: string
+  todayBytes: number
+  lastSeen: number
   todayTotal: string
   allTimeTotal: string
   activeConns: number
@@ -105,38 +171,90 @@ interface DeviceStat {
   proxyDown: string
   directDown: string
   segments: DeviceSegment[]
+  topNodes: DeviceSegment[]
 }
 
 const DEFAULT_MIHOMO_PORT = (import.meta.env.VITE_MIHOMO_PORT as string) || '9090'
+const ENDPOINTS_STORAGE_KEY = 'flow_mihomo_endpoints'
 const drawerVisible = ref(false)
 const currentDevice = ref<DeviceStat | null>(null)
+const endpointHost = ref('')
+const endpointPort = ref(DEFAULT_MIHOMO_PORT)
+const endpointSecret = ref('')
+const connectedSrc = ref('')
 
-const iframeSrc = computed(() => {
-  if (!currentDevice.value) return ''
-  // 若设备名已携带 host:port 则拆分，否则使用环境变量默认端口（绝不持久化 secret）
-  const raw = currentDevice.value.name.trim()
-  let hostname = raw
-  let port = DEFAULT_MIHOMO_PORT
-  const bracketMatch = raw.match(/^\[([^\]]+)\]:(\d+)$/)
+const loadSavedEndpoints = (): Record<string, { host: string; port: string }> => {
+  try {
+    const raw = localStorage.getItem(ENDPOINTS_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+const saveEndpointHostPort = (deviceName: string, host: string, port: string) => {
+  try {
+    const map = loadSavedEndpoints()
+    // 严格仅持久化 host 与 port，绝不存储 secret
+    map[deviceName] = { host, port }
+    localStorage.setItem(ENDPOINTS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const parseDeviceHostPort = (raw: string): { host: string; port: string } | null => {
+  const s = raw.trim()
+  const bracketMatch = s.match(/^\[([^\]]+)\]:(\d+)$/)
   if (bracketMatch) {
-    hostname = bracketMatch[1]
-    port = bracketMatch[2]
-  } else {
-    const colonIdx = raw.lastIndexOf(':')
-    if (colonIdx > 0 && raw.indexOf(':') === colonIdx) {
-      const maybePort = raw.slice(colonIdx + 1)
-      if (/^\d+$/.test(maybePort)) {
-        hostname = raw.slice(0, colonIdx)
-        port = maybePort
-      }
+    return { host: bracketMatch[1], port: bracketMatch[2] }
+  }
+  const colonIdx = s.lastIndexOf(':')
+  if (colonIdx > 0 && s.indexOf(':') === colonIdx) {
+    const maybePort = s.slice(colonIdx + 1)
+    if (/^\d+$/.test(maybePort)) {
+      return { host: s.slice(0, colonIdx), port: maybePort }
     }
   }
-  return `/node-panel/?hostname=${encodeURIComponent(hostname)}&port=${encodeURIComponent(port)}&secret=`
-})
+  return null
+}
+
+const buildPanelUrl = (host: string, port: string, secret: string) =>
+  `/node-panel/?hostname=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}&secret=${encodeURIComponent(secret)}`
+
+const connectEndpoint = () => {
+  if (!currentDevice.value || !endpointHost.value) return
+  const port = /^\d+$/.test(endpointPort.value) ? endpointPort.value : DEFAULT_MIHOMO_PORT
+  endpointPort.value = port
+  saveEndpointHostPort(currentDevice.value.name, endpointHost.value, port)
+  connectedSrc.value = buildPanelUrl(endpointHost.value, port, endpointSecret.value)
+}
 
 const openNodePanel = (dev: DeviceStat) => {
   currentDevice.value = dev
+  endpointSecret.value = ''
+  connectedSrc.value = ''
+
+  const saved = loadSavedEndpoints()[dev.name]
+  const parsed = parseDeviceHostPort(dev.name)
+  if (saved?.host) {
+    endpointHost.value = saved.host
+    endpointPort.value = saved.port || DEFAULT_MIHOMO_PORT
+    connectedSrc.value = buildPanelUrl(endpointHost.value, endpointPort.value, '')
+  } else if (parsed) {
+    endpointHost.value = parsed.host
+    endpointPort.value = parsed.port
+    connectedSrc.value = buildPanelUrl(endpointHost.value, endpointPort.value, '')
+  } else {
+    endpointHost.value = ''
+    endpointPort.value = DEFAULT_MIHOMO_PORT
+  }
   drawerVisible.value = true
+}
+
+const onDrawerClosed = () => {
+  endpointSecret.value = ''
+  connectedSrc.value = ''
 }
 
 const PALETTE = ['#38bdf8', '#818cf8', '#34d399', '#fbbf24', '#f472b6', '#fb923c', '#22d3ee', '#a78bfa']
@@ -217,7 +335,20 @@ const devices = computed<DeviceStat[]>(() => {
         .sort((a, b) => b.width - a.width)
 
       const isOnline = typeof d.is_online === 'boolean' ? d.is_online : true
-      const statusText = isOnline ? '在线' : `离线 · ${formatLastSeen(Number(d.last_seen || 0))}`
+      const lastSeen = Number(d.last_seen || 0)
+      const firstSeen = Number(d.first_seen || 0)
+      const activeDays = Number(d.active_days || 0)
+      const uptime = Number(d.uptime || 0)
+      const uptimeStr = formatUptime(uptime)
+      const statusText = isOnline ? '在线' : `离线 · ${formatLastSeen(lastSeen)}`
+
+      const firstSeenDateStr = firstSeen > 0
+        ? new Date(firstSeen * 1000).toLocaleDateString('zh-CN')
+        : ''
+      const activeLabel = activeDays > 0 ? `活跃 ${activeDays} 天` : `已运行 ${uptimeStr}`
+      const activeTooltip = firstSeenDateStr
+        ? `首次上报 ${firstSeenDateStr} · 跨度 ${uptimeStr}`
+        : `跨度 ${uptimeStr}`
 
       const todaySum = Number(d.current_up || 0) + Number(d.current_down || 0)
       const allTimeSum = Number(d.total_up || 0) + Number(d.total_down || 0)
@@ -226,8 +357,13 @@ const devices = computed<DeviceStat[]>(() => {
         name: String(d.device_name || 'Unknown'),
         isOnline,
         statusText,
-        uptime: Number(d.uptime || 0),
-        uptimeStr: formatUptime(Number(d.uptime || 0)),
+        uptime,
+        uptimeStr,
+        activeDays,
+        activeLabel,
+        activeTooltip,
+        todayBytes: todaySum,
+        lastSeen,
         todayTotal: formatBytes(todaySum),
         allTimeTotal: formatBytes(allTimeSum),
         activeConns: Number(d.active_connections || 0),
@@ -235,11 +371,13 @@ const devices = computed<DeviceStat[]>(() => {
         proxyDown: formatBytes(proxyDownBytes),
         directDown: formatBytes(directDownBytes),
         segments,
+        topNodes: segments.slice(0, 2),
       }
     })
     .sort((a, b) => {
       if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1
-      return b.uptime - a.uptime
+      if (b.todayBytes !== a.todayBytes) return b.todayBytes - a.todayBytes
+      return b.lastSeen - a.lastSeen
     })
 })
 
@@ -308,11 +446,17 @@ const totalConns = computed(() => devices.value.reduce((acc, d) => acc + d.activ
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 0.15s ease, opacity 0.15s ease;
+  cursor: pointer;
+  transition: border-color 0.15s ease, opacity 0.15s ease, background 0.15s ease;
 }
 
 .device-card:hover {
   border-color: rgba(56, 189, 248, 0.35);
+}
+
+.device-card.selected {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
 }
 
 .device-card.offline {
@@ -442,6 +586,43 @@ const totalConns = computed(() => devices.value.reduce((acc, d) => acc + d.activ
   height: 100%;
 }
 
+.top-node-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.1);
+  font-size: 10px;
+  color: var(--text-secondary);
+  max-width: 100%;
+}
+
+.node-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.node-pill-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 96px;
+}
+
+.node-pill-val {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .empty-state {
   text-align: center;
   color: var(--text-muted);
@@ -449,8 +630,84 @@ const totalConns = computed(() => devices.value.reduce((acc, d) => acc + d.activ
   padding: 18px 0;
 }
 
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 10px;
+}
+
+.endpoint-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.ep-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 140px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.ep-port {
+  flex: 0 0 92px;
+  min-width: 92px;
+}
+
+.ep-field input {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  font-size: 13px;
+  outline: none;
+}
+
+.ep-connect-btn {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 7px;
+  border: none;
+  background: linear-gradient(135deg, #38bdf8, #6366f1);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.endpoint-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.8;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  padding: 24px;
+}
+
+.placeholder-note {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
 .metacube-iframe {
+  flex: 1;
   border: none;
   overflow: hidden;
+  border-radius: 8px;
 }
 </style>

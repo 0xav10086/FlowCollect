@@ -9,8 +9,12 @@
 
 ### 1.1 仪表盘重构 `[x] 已完成`
 
-- 采用 ECharts + CSS Grid 响应式布局重构 `HomeView.vue`、`MainHeader.vue`、`StatsOverview.vue`、`ChartContainer.vue`、`LineChart.vue`（接入 `/api/history` 的 `1h`/`24h`/`7d` 趋势图）、`FlowDistribution.vue`、`EquipmentStatus.vue`、`Login.vue`。
-- `EquipmentStatus.vue` 展示真实在线状态点（`is_online`），正确归类 `DIRECT`/`Direct`/`ua3f` 流量，移除旧版 `localStorage` 数据膨胀逻辑。
+- 采用 ECharts + CSS Grid 响应式布局重构 `HomeView.vue`、`MainHeader.vue`、`StatsOverview.vue`、`ChartContainer.vue`、`LineChart.vue`（接入 `/api/history` 的 `1h`/`24h`/`7d` 趋势图及按设备过滤 `?device=`）、`FlowDistribution.vue`、`EquipmentStatus.vue`、`Login.vue`。
+- `MainHeader.vue` 依据 `/api/stats` 返回的 `device_templates` 动态列出分设备订阅一键复制入口（不回显 Token）。
+- `HomeView.vue` 与 `LineChart.vue` 支持页面可见性感知轮询（后台标签页自动暂停，切回立即刷新），并联动右上角手动刷新按钮。
+- `StatsOverview.vue` 仅渲染服务端脱敏后的 `sub_stats` 展示名称（绝不接收或渲染原始订阅 URL/Token）。
+- `EquipmentStatus.vue` 展示真实在线状态点（`is_online`）与 `active_days`（活跃天数），按 `在线 → 今日流量 → 最近活跃` 排序，支持点击卡片筛选趋势图，正确归类 `DIRECT`/`Direct`/`ua3f` 流量，移除旧版 `localStorage` 数据膨胀逻辑。
+- `EquipmentStatus.vue` 的 `metacubexd` 抽屉支持可编辑的 `Host:Port` 工具栏（仅持久化 `host`/`port`，`secret` 仅存内存并在关闭抽屉时清空）。
 - `router/index.ts` 接入真实 `verifyToken` 鉴权校验。
 - 统一网页与应用图标为 `public/favicon.svg`（蓝紫渐变流量波形图标）。
 
