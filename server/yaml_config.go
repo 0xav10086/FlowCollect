@@ -190,24 +190,22 @@ func downloadFile(url, tempFilePath string, logger *log.Logger) error {
 	return nil
 }
 
-// getTargetFile 根据 target 映射对应的文件名
+// getTargetFile 根据 target 映射对应的文件名（忽略大小写与首尾空白）
 func getTargetFile(target string) string {
-	switch target {
-	case "Japan":
+	switch strings.ToLower(strings.TrimSpace(target)) {
+	case "japan", "jp":
 		return "86JPRules.yaml"
-	case "JP":
-		return "86JPRules.yaml"
-	case "HK":
+	case "hk":
 		return "86HKRules.yaml"
-	case "US":
+	case "us":
 		return "86USRules.yaml"
 	case "bemly":
 		return "86BemlyRules.yaml"
-	case "Switch":
+	case "switch":
 		return "86SwitchRules.yaml"
-	case "DIRECT":
+	case "direct":
 		return "86DirectRules.yaml"
-	case "REJECT":
+	case "reject":
 		return "86RejectRules.yaml"
 	default:
 		return ""
@@ -222,8 +220,16 @@ func processRules(logger *log.Logger) error {
 
 // processRulesWithStats 处理规则生成逻辑，并额外返回是否存在下载或读取失败。
 func processRulesWithStats(logger *log.Logger) (bool, error) {
+	ruleSetLock.Lock()
+	defer ruleSetLock.Unlock()
+
 	if _, err := os.Stat(CSVFile); os.IsNotExist(err) {
 		return true, fmt.Errorf("Rule collection CSV not found: %s", CSVFile)
+	}
+
+	// 0. 先同步私人规则表（确保各地区规则集文件存在且私人规则为最新）
+	if _, _, err := syncPrivateRulesInDirLocked(TemplatesDir, logger); err != nil {
+		logger.Printf("[PrivateRules] ⚠️ 同步失败，继续使用现有私人规则段: %v", err)
 	}
 
 	// 1. Initialize: index existing AUTO sections and clear content after [MANUAL_END] Private
@@ -601,7 +607,9 @@ func ExtractConfigFromMainSub(filename string) (string, string, error) {
 	return listenPort, secret, nil
 }
 
-// watchCSV 监听 86_rule_set_collect.csv 文件变化，自动重新编译规则集
+// watchCSV 监听 templates/ 目录下的 CSV 文件变化：
+// - 86_rule_set_collect.csv 变更 → 防抖 2 秒后重新编译外部规则集
+// - 86_private_rules.csv 变更 → 防抖 1 秒后仅同步私人规则段（秒级生效，不重拉外部规则）
 func watchCSV() {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -610,36 +618,56 @@ func watchCSV() {
 	}
 	defer watcher.Close()
 
-	if err := watcher.Add(CSVFile); err != nil {
-		log.Printf("[CSV] 监听文件失败 %s: %v", CSVFile, err)
+	if err := watcher.Add(TemplatesDir); err != nil {
+		log.Printf("[CSV] 监听目录失败 %s: %v", TemplatesDir, err)
 		return
 	}
 
-	log.Printf("[CSV] 正在监听 %s 的变化...", CSVFile)
+	absCollect, _ := filepath.Abs(CSVFile)
+	absPrivate, _ := filepath.Abs(PrivateRulesCSVFile)
+	log.Printf("[CSV] 正在监听 %s 与 %s 的变化...", CSVFile, PrivateRulesCSVFile)
 
-	// 防抖：文件可能短时间内多次写入，等待 2 秒后统一处理
-	var debounceTimer *time.Timer
+	var collectTimer *time.Timer
+	var privateTimer *time.Timer
 
 	for {
 		select {
-		case event := <-watcher.Events:
-			if event.Op&(fsnotify.Write|fsnotify.Create) == 0 {
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
 				continue
 			}
-			log.Printf("[CSV] 检测到文件变化: %s", event.Name)
-
-			// 防抖处理
-			if debounceTimer != nil {
-				debounceTimer.Stop()
+			absEvent, err := filepath.Abs(event.Name)
+			if err != nil {
+				continue
 			}
-			debounceTimer = time.AfterFunc(2*time.Second, func() {
-				log.Println("[CSV] 开始重新编译规则集...")
-				logger := log.Default()
-				processRules(logger)
-				log.Println("[CSV] 规则集重新编译完成")
-			})
+			switch absEvent {
+			case absCollect:
+				log.Printf("[CSV] 检测到规则集清单变化: %s", filepath.Base(absEvent))
+				if collectTimer != nil {
+					collectTimer.Stop()
+				}
+				collectTimer = time.AfterFunc(2*time.Second, func() {
+					log.Println("[CSV] 开始重新编译规则集...")
+					processRules(log.Default())
+					log.Println("[CSV] 规则集重新编译完成")
+				})
+			case absPrivate:
+				log.Printf("[PrivateRules] 检测到私人规则表变化: %s", filepath.Base(absEvent))
+				if privateTimer != nil {
+					privateTimer.Stop()
+				}
+				privateTimer = time.AfterFunc(1*time.Second, func() {
+					syncPrivateRules()
+				})
+			}
 
-		case err := <-watcher.Errors:
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return
+			}
 			log.Printf("[CSV] 监听错误: %v", err)
 		}
 	}

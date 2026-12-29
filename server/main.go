@@ -72,6 +72,7 @@ func main() {
 		log.Println("  健康检查: 未配置 (HealthCheckURL 为空)")
 	}
 	log.Printf("  CSV 文件监听: 启用 (%s)", CSVFile)
+	log.Printf("  私人规则表监听: 启用 (%s)", PrivateRulesCSVFile)
 	log.Printf("  INI 文件监听: 启用 (%s)", iniPath)
 	log.Printf("  设备模板监听: 启用 (%s)", DevicesManifestFile)
 	log.Printf("  订阅源数量: %d", cfgSubUrls)
@@ -83,6 +84,9 @@ func main() {
 		log.Println("  SMTP 邮件: 未配置")
 	}
 	log.Println("========================================")
+
+	// 启动时先同步私人规则表
+	syncPrivateRules()
 
 	// CSV 启动诊断
 	logCSVDiagnostics()

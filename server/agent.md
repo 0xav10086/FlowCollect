@@ -56,6 +56,8 @@ server/
 ├── device_sync.go               # 母模板→分设备 YAML 深度合并与 fsnotify 热同步
 ├── device_sync_test.go          # 分设备同步、幂等性与路径安全单元测试
 ├── history_test.go              # /api/history 聚合查询单元测试
+├── private_rules.go             # 私人规则 CSV 表解析与分地区无损热同步
+├── private_rules_test.go        # 私人规则解析、去重、保留 AUTO 段与幂等性单元测试
 ├── yaml_config_test.go          # 规则集编译与 YAML 处理单元测试
 ├── email_test.go                # 邮件告警测试（//go:build test）
 ├── go.mod / go.sum              # Go 依赖管理
@@ -65,7 +67,8 @@ server/
 │   └── ServerSetting.ini.example#   配置模板（提交到仓库供参考）
 │
 ├── templates/                   # 订阅模板与规则集（/sub 与 /templates/* 路由读取此目录）
-│   ├── 86_rule_set_collect.csv  #   规则集清单（target → URL 映射，修改后自动重编规则集）
+│   ├── 86_rule_set_collect.csv  #   外部规则集清单（target → URL 映射，修改后自动重编规则集）
+│   ├── 86_private_rules.csv     #   私人规则表（TargetGroup,RuleType,Pattern,Option,Comment，秒级热同步至 RuleSet 顶部）
 │   ├── *_nodes.yaml             #   节点模板文件（被 /sub 的 *.yaml glob 合并读取）
 │   ├── devices/                 #   分设备主配置（不参与 /sub *.yaml glob，避免被误认为节点模板）
 │   │   ├── devices.yaml         #     母模板同步清单（master / profiles / devices / overrides）
@@ -263,17 +266,11 @@ r.TrustedPlatform = gin.PlatformCloudflare
 - **HealthCheckURL** — 下次健康检查（每 5 分钟）自动读取新值
 - **ServerToken / ListenPort** — `loadConfig()` 更新内存值，但已注册的 Gin 路由不会重新绑定
 
-### 5.2 CSV 变更自动重编（`watchCSV()` in `yaml_config.go`）
+### 5.2 规则集与私人规则表热同步（`watchCSV()` in `yaml_config.go` & `private_rules.go`）
 
-触发条件：`templates/86_rule_set_collect.csv` 文件的写入或创建事件。
-
-行为：
-1. 2 秒防抖（防止编辑器多次写入触发重复编译）
-2. 调用 `processRules()`：
-   - 截断所有 `86*Rules.yaml` 文件至 `[MANUAL_END] Private` 标记处
-   - 重新读取 CSV 文件
-   - 对每条有效规则记录，下载远程规则文件并追加到对应的策略组文件
-3. 新内容对下一次 `/sub` 请求立即可见
+`watchCSV()` 以目录级方式监听 `templates/`，区分两张 CSV 表独立防抖处理：
+- **`86_private_rules.csv`**（私人规则表，1 秒防抖）：调用 `syncPrivateRules()`，仅重写各地区 `RuleSet/86*.yaml` 顶部 `[MANUAL_START] Private` 至 `[MANUAL_END] Private` 块，原样保留后续全部 `[AUTO: ...]` 段，秒级生效且不重拉外部 URL。
+- **`86_rule_set_collect.csv`**（外部规则集清单，2 秒防抖）：先同步私人规则表，再重新编译所有 `[AUTO: ...]` 段（下载失败时保留上次内容）。
 
 ### 5.3 母模板→分设备配置热同步（`watchDeviceTemplates()` in `device_sync.go`）
 
