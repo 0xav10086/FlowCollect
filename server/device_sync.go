@@ -33,6 +33,43 @@ type DeviceManifest struct {
 	Devices  []DeviceEntry        `yaml:"devices"`
 }
 
+// DeviceTemplateInfo 描述暴露给前端的安全设备模板元数据（不含 overrides 与 YAML 内容）。
+type DeviceTemplateInfo struct {
+	Output   string `json:"output"`
+	Profile  string `json:"profile"`
+	DeviceID string `json:"device_id"`
+}
+
+// listDeviceTemplatesInDir 安全读取 <templatesDir>/devices/devices.yaml 中的设备模板列表。
+func listDeviceTemplatesInDir(templatesDir string) []DeviceTemplateInfo {
+	result := make([]DeviceTemplateInfo, 0)
+	manifestPath := filepath.Join(templatesDir, "devices", "devices.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return result
+	}
+	var manifest DeviceManifest
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		return result
+	}
+	for _, entry := range manifest.Devices {
+		if _, err := resolveSafeTemplatePath(templatesDir, entry.Output); err != nil {
+			continue
+		}
+		result = append(result, DeviceTemplateInfo{
+			Output:   filepath.ToSlash(filepath.Clean(entry.Output)),
+			Profile:  entry.Profile,
+			DeviceID: entry.DeviceID,
+		})
+	}
+	return result
+}
+
+// listDeviceTemplates 返回生产 templates 目录下的安全设备模板列表。
+func listDeviceTemplates() []DeviceTemplateInfo {
+	return listDeviceTemplatesInDir(TemplatesDir)
+}
+
 // cloneYAMLNode 深拷贝 yaml.Node，确保多个设备合并时不互相污染。
 func cloneYAMLNode(n *yaml.Node) *yaml.Node {
 	if n == nil {

@@ -160,3 +160,43 @@ func TestSyncDeviceTemplatesSecurityGuards(t *testing.T) {
 		t.Fatalf("expected error when output equals master")
 	}
 }
+
+func TestListDeviceTemplatesInDir(t *testing.T) {
+	// Missing manifest returns empty non-nil slice
+	emptyDir := t.TempDir()
+	if got := listDeviceTemplatesInDir(emptyDir); got == nil || len(got) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %#v", got)
+	}
+
+	dir := t.TempDir()
+	devicesDir := filepath.Join(dir, "devices")
+	if err := os.MkdirAll(devicesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `master: PowerByTest
+devices:
+  - output: devices/windows_11.yaml
+    profile: desktop
+    device-id: windows_11
+  - output: ../escape.yaml
+    profile: desktop
+    device-id: bad
+  - output: devices/xiaomi_mix_fold_3.yaml
+    profile: android
+    device-id: xiaomi_mix_fold_3
+`
+	if err := os.WriteFile(filepath.Join(devicesDir, "devices.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := listDeviceTemplatesInDir(dir)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 safe entries, got %+v", got)
+	}
+	if got[0].Output != "devices/windows_11.yaml" || got[0].Profile != "desktop" || got[0].DeviceID != "windows_11" {
+		t.Fatalf("unexpected entry[0]: %+v", got[0])
+	}
+	if got[1].Output != "devices/xiaomi_mix_fold_3.yaml" || got[1].Profile != "android" || got[1].DeviceID != "xiaomi_mix_fold_3" {
+		t.Fatalf("unexpected entry[1]: %+v", got[1])
+	}
+}

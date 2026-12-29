@@ -209,8 +209,8 @@ docker compose up -d --build
 |------|------|------|------|
 | `/health` | GET | 无 | 健康检查探针 |
 | `/api/auth` | POST | 无 | 仪表盘登录认证（支持 `[dashboard]` 段，留空回退 `EmailUser` / `ServerToken`） |
-| `/api/stats` | GET | Bearer Token | 获取流量统计（含本地零点 `today`、设备 `is_online` / `last_seen` / `main_sub_file`） |
-| `/api/history` | GET | Bearer Token | 获取历史流量趋势（支持 `range=1h\|24h\|7d`） |
+| `/api/stats` | GET | Bearer Token | 获取流量统计（含本地零点 `today`、设备 `is_online` / `first_seen` / `last_seen` / `active_days` / `uptime`、脱敏 `sub_stats`、安全 `device_templates` 与 `main_sub_file`） |
+| `/api/history` | GET | Bearer Token | 获取历史流量趋势（支持 `range=1h\|24h\|7d` 与可选 `device=<id>` 过滤） |
 | `/api/devices` | GET | Bearer Token | 获取设备列表 |
 | `/api/fake/stats` | GET | Bearer Token | 随机仿真流量数据 |
 | `/api/trigger-update` | POST | Bearer Token | 手动触发订阅与规则更新 |
