@@ -13,7 +13,7 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-var serverVersion = "v1.2.1"
+var serverVersion = "v1.2.2"
 
 func main() {
 	// 0. 确保运行时目录存在
