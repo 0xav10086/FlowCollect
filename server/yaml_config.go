@@ -140,6 +140,9 @@ func triggerUpdateTask() {
 		hasError = true
 	}
 
+	// Phase 3: Device Templates Sync (母模板 -> 分设备配置)
+	syncDeviceTemplates()
+
 	logger.Println("===================================================")
 	logger.Printf("🎉 [%s] Auto-Update Task Finished\n", time.Now().Format("2006-01-02 15:04:05"))
 	logger.Println("===================================================")

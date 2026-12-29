@@ -53,6 +53,8 @@ server/
 ├── Dockerfile                   # 多阶段构建镜像（支持 ARG VERSION）
 ├── docker-compose.yml           # Compose 编排模板
 ├── config_test.go               # 配置加载与 [dashboard] 回退单元测试
+├── device_sync.go               # 母模板→分设备 YAML 深度合并与 fsnotify 热同步
+├── device_sync_test.go          # 分设备同步、幂等性与路径安全单元测试
 ├── history_test.go              # /api/history 聚合查询单元测试
 ├── yaml_config_test.go          # 规则集编译与 YAML 处理单元测试
 ├── email_test.go                # 邮件告警测试（//go:build test）
@@ -66,7 +68,8 @@ server/
 │   ├── 86_rule_set_collect.csv  #   规则集清单（target → URL 映射，修改后自动重编规则集）
 │   ├── *_nodes.yaml             #   节点模板文件（被 /sub 的 *.yaml glob 合并读取）
 │   ├── devices/                 #   分设备主配置（不参与 /sub *.yaml glob，避免被误认为节点模板）
-│   │   └── <device_id>.yaml     #     如 xiaomi_mix_fold_3.yaml（独立 x-flow-collect.device-id）
+│   │   ├── devices.yaml         #     母模板同步清单（master / profiles / devices / overrides）
+│   │   └── <device_id>.yaml     #     自动生成（如 windows_11.yaml、arch_linux.yaml、xiaomi_mix_fold_3.yaml、oneplus_ace_5_pro.yaml）
 │   └── RuleSet/                 #   编译后的 Clash 规则集文件
 │       ├── 86BemlyRules.yaml    #     bemly 策略组规则
 │       ├── 86DirectRules.yaml   #     直连策略组规则
@@ -272,7 +275,16 @@ r.TrustedPlatform = gin.PlatformCloudflare
    - 对每条有效规则记录，下载远程规则文件并追加到对应的策略组文件
 3. 新内容对下一次 `/sub` 请求立即可见
 
-### 5.3 外部健康检查（`docker.go`）
+### 5.3 母模板→分设备配置热同步（`watchDeviceTemplates()` in `device_sync.go`）
+
+触发条件：母模板文件（如 `templates/PowerBy0xav10086`）或 `templates/devices/devices.yaml` 发生写入/创建/重命名事件（目录级监听，兼容 `vim`/`sed -i`/`mv` 原子替换）。
+
+行为：
+1. 1 秒防抖，仅响应母模板和 `devices.yaml`（忽略生成的输出文件，防止死循环）
+2. 按 `devices.yaml` 中的 `profile`（如 `desktop`、`android`）与单设备 `overrides` 递归深度合并，并注入各自的 `x-flow-collect.device-id`
+3. 内容有变更时原子写入目标文件（`.tmp` → `Rename`），未变更则跳过
+
+### 5.4 外部健康检查（`docker.go`）
 
 | 项目 | 说明 |
 |------|------|

@@ -73,6 +73,7 @@ func main() {
 	}
 	log.Printf("  CSV 文件监听: 启用 (%s)", CSVFile)
 	log.Printf("  INI 文件监听: 启用 (%s)", iniPath)
+	log.Printf("  设备模板监听: 启用 (%s)", DevicesManifestFile)
 	log.Printf("  订阅源数量: %d", cfgSubUrls)
 	log.Printf("  SubUrls 更新间隔: %d 秒 (%.1f 天)", cfgSubUrlsInterval, float64(cfgSubUrlsInterval)/86400)
 	log.Printf("  RuleSet 更新间隔: %d 秒 (%.1f 天)", cfgRuleSetInterval, float64(cfgRuleSetInterval)/86400)
@@ -86,8 +87,12 @@ func main() {
 	// CSV 启动诊断
 	logCSVDiagnostics()
 
+	// 启动时同步一次母模板→分设备配置
+	syncDeviceTemplates()
+
 	go watchConfig()
 	go watchCSV()
+	go watchDeviceTemplates()
 
 	// 3. 初始化数据库
 	initDB()
@@ -222,7 +227,7 @@ func main() {
 
 // ensureDirs 启动时自动创建运行时必需目录，防止因目录缺失而 panic
 func ensureDirs() {
-	for _, dir := range []string{"./data", "./logs", "./configs", "./templates"} {
+	for _, dir := range []string{"./data", "./logs", "./configs", "./templates", DevicesDir} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			fmt.Printf("⚠️ 创建目录 %s 失败: %v\n", dir, err)
 		}
