@@ -134,6 +134,7 @@ const subscriptions = computed(() => {
     const expire = Number(sub.expire ?? sub.Expire ?? 0)
     const daysLeft = expire > 0 ? Math.ceil((expire - nowSec) / 86400) : null
     const host = String(sub.name || '').trim() || getAirportName(sub.SubUrl || sub.sub_url || '')
+    const expireLabel = String(sub.expire_label || '').trim()
 
     let barClass = 'ok'
     if (usedPct >= 90) barClass = 'danger'
@@ -148,11 +149,12 @@ const subscriptions = computed(() => {
       remainText: formatBytes(remaining),
       daysLeft,
       expireText:
-        daysLeft === null
+        expireLabel ||
+        (daysLeft === null
           ? '长期有效'
           : daysLeft <= 0
             ? '已到期'
-            : `剩余 ${daysLeft} 天`,
+            : `剩余 ${daysLeft} 天`),
       barClass,
     }
   })
