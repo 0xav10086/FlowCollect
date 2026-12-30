@@ -60,6 +60,10 @@ func main() {
 	cfgSMTP := conf.SMTPHost != "" && conf.EmailTo != ""
 	cfgSubUrlsInterval := conf.SubUrlsUpdateTime
 	cfgRuleSetInterval := conf.RuleSetUpdateTime
+	cfgHy2Enabled := strings.TrimSpace(conf.Hy2StatsURL) != ""
+	cfgHy2Name := conf.Hy2Name
+	cfgHy2Quota := conf.Hy2MonthlyQuotaGB
+	cfgHy2ResetDay := conf.Hy2ResetDay
 	confLock.RUnlock()
 
 	log.Println("========================================")
@@ -83,6 +87,14 @@ func main() {
 	} else {
 		log.Println("  SMTP 邮件: 未配置")
 	}
+	if cfgHy2Enabled {
+		if cfgHy2Name == "" {
+			cfgHy2Name = "Hysteria2"
+		}
+		log.Printf("  Hysteria2 配额统计: 启用 (%s, %.0f GiB/月, 每月 %d 日重置)", cfgHy2Name, cfgHy2Quota, cfgHy2ResetDay)
+	} else {
+		log.Println("  Hysteria2 配额统计: 未配置")
+	}
 	log.Println("========================================")
 
 	// 启动时先同步私人规则表
@@ -100,6 +112,9 @@ func main() {
 
 	// 3. 初始化数据库
 	initDB()
+
+	// 3.1 启动本机 Hysteria2 流量配额持久化轮询（未配置则静默跳过）
+	go startHy2StatsPoller()
 
 	// 4. 启动定时任务
 	c := cron.New()

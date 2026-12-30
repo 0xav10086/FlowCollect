@@ -48,3 +48,13 @@ SMTPPort  = 587
 EmailUser = your-qq@qq.com
 EmailPass = your-16-char-smtp-auth-code
 EmailTo   = your-qq@qq.com
+
+[hysteria2]
+; 可选：本机 Hysteria2 节点 trafficStats 月度配额统计（留空 StatsURL 则禁用）
+; 注意：若 FlowCollect 以 Docker 容器运行，需使用 network_mode: host 并让 ListenPort 绑定 127.0.0.1:8686
+Name           = ECS-JP-Hy2
+StatsURL       =
+StatsSecret    = your-hysteria2-stats-secret
+MonthlyQuotaGB = 200
+ResetDay       = 1
+Expire         = 0

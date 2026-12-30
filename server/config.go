@@ -33,6 +33,12 @@ type ServerConfig struct {
 	HealthCheckURL    string            // 健康检查 URL（留空则禁用）
 	SubUrlsUpdateTime int               // SubUrls 更新间隔（秒），默认 604800（7 天）
 	RuleSetUpdateTime int               // RuleSet 更新间隔（秒），默认 604800（7 天）
+	Hy2Name           string            // 本机 Hysteria2 配额卡片显示名称
+	Hy2StatsURL       string            // Hysteria2 trafficStats API 地址（如 http://127.0.0.1:9999）
+	Hy2StatsSecret    string            // Hysteria2 trafficStats API 鉴权密钥
+	Hy2MonthlyQuotaGB float64           // Hysteria2 月度总流量配额（GiB）
+	Hy2ResetDay       int               // 每月流量重置日（1..28，默认 1）
+	Hy2Expire         int64             // 可选到期时间戳（0=按月重置长期有效）
 }
 
 var (
@@ -75,6 +81,7 @@ func loadConfig() error {
 		HealthCheckURL:    "",
 		SubUrlsUpdateTime: 604800,
 		RuleSetUpdateTime: 604800,
+		Hy2ResetDay:       1,
 	}
 
 	var currentSection string
@@ -170,6 +177,30 @@ func loadConfig() error {
 					conf.EmailPass = val
 				case "emailto":
 					conf.EmailTo = val
+				}
+			case "hysteria2":
+				switch lowerKey {
+				case "name":
+					conf.Hy2Name = val
+				case "statsurl":
+					conf.Hy2StatsURL = val
+				case "statssecret":
+					conf.Hy2StatsSecret = val
+				case "monthlyquotagb":
+					if v, err := strconv.ParseFloat(val, 64); err == nil && v > 0 {
+						conf.Hy2MonthlyQuotaGB = v
+					}
+				case "resetday":
+					if v, err := strconv.Atoi(val); err == nil {
+						if v < 1 || v > 28 {
+							v = 1
+						}
+						conf.Hy2ResetDay = v
+					}
+				case "expire":
+					if v, err := strconv.ParseInt(val, 10, 64); err == nil && v >= 0 {
+						conf.Hy2Expire = v
+					}
 				}
 			}
 		}

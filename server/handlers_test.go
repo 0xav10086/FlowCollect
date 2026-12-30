@@ -25,7 +25,7 @@ func setupTestDBAndConf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite failed: %v", err)
 	}
-	if err := testDB.AutoMigrate(&TrafficRecord{}, &SubSnapshot{}); err != nil {
+	if err := testDB.AutoMigrate(&TrafficRecord{}, &SubSnapshot{}, &LocalQuotaUsage{}); err != nil {
 		t.Fatalf("automigrate failed: %v", err)
 	}
 

@@ -14,12 +14,13 @@ import (
 
 // SafeSubStat 是暴露给前端的脱敏订阅快照，绝不包含原始订阅 URL 或 Token。
 type SafeSubStat struct {
-	ID     uint      `json:"id"`
-	Name   string    `json:"name"`
-	Used   int64     `json:"used"`
-	Total  int64     `json:"total"`
-	Expire int64     `json:"expire"`
-	Date   time.Time `json:"date"`
+	ID          uint      `json:"id"`
+	Name        string    `json:"name"`
+	Used        int64     `json:"used"`
+	Total       int64     `json:"total"`
+	Expire      int64     `json:"expire"`
+	ExpireLabel string    `json:"expire_label,omitempty"`
+	Date        time.Time `json:"date"`
 }
 
 // parseSQLiteTime 解析 SQLite 聚合函数（MIN/MAX(timestamp)）返回的时间字符串。
@@ -216,6 +217,9 @@ func handleGetStats(c *gin.Context) {
 				Date:   snap.Date,
 			})
 		}
+	}
+	if hy2Stat := getHy2SafeSubStat(now); hy2Stat != nil {
+		subStats = append(subStats, *hy2Stat)
 	}
 
 	// 4. 统计设备信息

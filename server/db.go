@@ -32,6 +32,16 @@ type SubSnapshot struct {
 	Expire int64
 }
 
+// LocalQuotaUsage 持久化自建代理服务（如本机 Hysteria2）按计费周期的累计流量。
+type LocalQuotaUsage struct {
+	ID        uint   `gorm:"primaryKey"`
+	Name      string `gorm:"uniqueIndex:idx_quota_cycle"`
+	CycleKey  string `gorm:"uniqueIndex:idx_quota_cycle"`
+	TxBytes   int64
+	RxBytes   int64
+	UpdatedAt time.Time
+}
+
 func initDB() {
 	var err error
 
@@ -54,5 +64,5 @@ func initDB() {
 		sqlDB.SetMaxOpenConns(1)
 	}
 
-	db.AutoMigrate(&TrafficRecord{}, &SubSnapshot{})
+	db.AutoMigrate(&TrafficRecord{}, &SubSnapshot{}, &LocalQuotaUsage{})
 }

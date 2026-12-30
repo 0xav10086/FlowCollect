@@ -65,6 +65,39 @@ EmailTo = user@qq.com
 	}
 }
 
+func TestLoadConfigWithHysteria2Section(t *testing.T) {
+	dir := t.TempDir()
+	tmpINI := filepath.Join(dir, "ServerSetting.ini")
+	content := `[server]
+ListenPort = 127.0.0.1:8686
+ServerToken = test-token
+
+[hysteria2]
+Name = ECS-JP-Hy2
+StatsURL = http://127.0.0.1:9999
+StatsSecret = secret-123
+MonthlyQuotaGB = 200
+ResetDay = 1
+Expire = 0
+`
+	if err := os.WriteFile(tmpINI, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldPath, oldConf := iniPath, conf
+	iniPath = tmpINI
+	t.Cleanup(func() { iniPath = oldPath; conf = oldConf })
+
+	if err := loadConfig(); err != nil {
+		t.Fatalf("loadConfig() failed: %v", err)
+	}
+	if conf.Hy2Name != "ECS-JP-Hy2" || conf.Hy2StatsURL != "http://127.0.0.1:9999" || conf.Hy2StatsSecret != "secret-123" {
+		t.Fatalf("unexpected hy2 config: %+v", conf)
+	}
+	if conf.Hy2MonthlyQuotaGB != 200 || conf.Hy2ResetDay != 1 || conf.Hy2Expire != 0 {
+		t.Fatalf("unexpected hy2 quota config: gb=%v day=%d exp=%d", conf.Hy2MonthlyQuotaGB, conf.Hy2ResetDay, conf.Hy2Expire)
+	}
+}
+
 func TestHandleAuthDashboardAndFallback(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldConf := conf
